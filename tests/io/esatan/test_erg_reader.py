@@ -1169,10 +1169,10 @@ def test_released_parts_can_be_used_again(tmp_path: Path) -> None:
 def test_delete_shell_and_a_missing_target(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,
-        _plates("P1", "P2") + "GEOMETRY M;\nM = P1 + P2;\nDELETE_SHELL(shell = P1);\n"
+        _plates("P1", "P2", "P3") + "GEOMETRY M;\nM = P1 + P2 + P3;\nDELETE_SHELL(shell = P1);\n"
         "DELETE_GEOMETRY(geometry = NOWHERE);",
     )
-    assert _built_items(model) == {"P2"}
+    assert _built_items(model) == {"P2", "P3"}
     assert "ERG_DELETE_TARGET" in diagnostics.codes()
 
 
@@ -1333,40 +1333,117 @@ def _item_names(model: GeometryModel) -> set[str]:
     return {g.name for g in model.children_recursive() if isinstance(g, GeometryItem)}
 
 
-def test_a_cut_group_member_is_not_deleted_silently(tmp_path: Path) -> None:
-    model, diagnostics = build(tmp_path, _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = Q);")
-    assert _item_names(model) == {"P", "Q", "C"}
-    assert "ERG_DELETE_IN_CUT" in diagnostics.codes()
+# X cuts a quarter of C's disc (radius 0.5, centred on P's corner) out of P, and
+# Q lies clear of C: 16 - pi / 16 + 1.
+_P_CUT = 16.0 - math.pi / 16.0
 
 
-def test_a_face_of_a_cut_group_member_is_not_reported_removed(tmp_path: Path) -> None:
+def test_a_part_of_a_cut_group_is_deleted(tmp_path: Path) -> None:
+    # The cut group that loses Q is built again, and the group holding it
+    # holds the new one.
+    model, diagnostics = build(
+        tmp_path,
+        _CUT_OF_TWO + "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0);\n"
+        "R = TRANSLATE(object_name = R, y_dist = 10.0);\n"
+        "GEOMETRY M;\nM = X + R;\nDELETE_GEOMETRY(geometry = Q);",
+    )
+    assert _item_names(model) == {"P", "C", "R"}
+    assert [target.name for target in model.get_cut_group("X").targets] == ["P"]
+    assert _cut_area(model) == pytest.approx(_P_CUT, rel=1e-4)
+    assert "ERG_DELETE_REFUSED" not in diagnostics.codes()
+
+
+def test_the_cutter_of_a_cut_group_is_deleted(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = C);")
+    assert _item_names(model) == {"P", "Q"}
+    assert _cut_area(model) == pytest.approx(17.0, rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            _plates("P1", "P2") + "GEOMETRY M;\nM = P1 + P2;\nDELETE_GEOMETRY(geometry = P1);",
+            "one of the last two parts of 'M'",
+        ),
+        (
+            _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = Q);\nDELETE_GEOMETRY(geometry = C);",
+            "one of the last two parts of 'X'",
+        ),
+        (
+            _CUT_OF_TWO.replace("X = P + Q - C", "X = P - C - Q").replace(
+                "SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 200)",
+                "SHELL_SCS_SPHERE(radius = 0.5, sense = -1)",
+            )
+            + "DELETE_GEOMETRY(geometry = P);",
+            "the only part 'X' cuts",
+        ),
+    ],
+    ids=["combination", "cut", "last cut part"],
+)
+def test_a_deletion_leaves_what_a_combination_or_a_cut_needs(
+    tmp_path: Path, body: str, reason: str
+) -> None:
+    model, diagnostics = build(tmp_path, body)
+    (refused,) = [d for d in diagnostics if d.code == "ERG_DELETE_REFUSED"]
+    assert reason in refused.message
+    assert len(_item_names(model)) >= 2
+
+
+def test_a_face_of_a_cut_group_part_is_removed(tmp_path: Path) -> None:
     model, diagnostics = build(tmp_path, _CUT_OF_TWO + 'REMOVE_FACE(face = "Q:face1");')
-    assert _item_names(model) == {"P", "Q", "C"}
-    assert "ERG_FACE_REMOVED" not in diagnostics.codes()
-    assert "ERG_FACE_EDIT" in diagnostics.codes()
+    assert _item_names(model) == {"P", "C"}
+    assert _cut_area(model) == pytest.approx(_P_CUT, rel=1e-4)
+    assert "ERG_FACE_REMOVED" in diagnostics.codes()
 
 
-def test_a_cut_group_member_assigned_again_is_reported(tmp_path: Path) -> None:
-    _, diagnostics = build(
+def test_a_cut_group_part_assigned_again_is_cut_in_its_new_form(tmp_path: Path) -> None:
+    # The new Q, 2 x 2 on the origin, loses the same quarter disc as P.
+    model, diagnostics = build(
         tmp_path, _CUT_OF_TWO + "Q = SHELL_SCS_RECTANGLE(xmax = 2.0, ymax = 2.0, nbase1 = 300);"
     )
-    redefined = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
-    assert len(redefined) == 1
-    assert "keeps the earlier definition" in redefined[0].message
+    assert _cut_area(model) == pytest.approx(_P_CUT + 4.0 - math.pi / 16.0, rel=1e-4)
+    (redefined,) = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
+    assert "now holds the new definition" in redefined.message
 
 
-def test_a_renamed_cut_group_member_follows_its_new_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("cutter", "area", "kept"),
+    [
+        # A larger cylinder takes a larger quarter disc.
+        (
+            "SHELL_SCS_CYLINDER(radius = 1.0, hmin = -1.0, hmax = 1.0, sense = -1)",
+            17.0 - math.pi / 4.0,
+            False,
+        ),
+        # A plate cannot take a closed cutter's place: the cut keeps the cylinder.
+        ("SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0)", _P_CUT + 1.0, True),
+    ],
+    ids=["cylinder", "plate"],
+)
+def test_a_cutter_assigned_again(tmp_path: Path, cutter: str, area: float, kept: bool) -> None:
+    model, diagnostics = build(tmp_path, _CUT_OF_TWO + f"C = {cutter};")
+    assert _cut_area(model) == pytest.approx(area, rel=1e-4)
+    (redefined,) = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
+    assert ("keeps the earlier definition" in redefined.message) is kept
+
+
+def test_a_renamed_cut_group_part_takes_its_new_name(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,
         _CUT_OF_TWO
         + 'RENAME(old_name = "Q", new_name = "QQ");\n'
         + "QQ = TRANSLATE(object_name = QQ, y_dist = 5.0);",
     )
-    # The cut keeps the object, under its old name, and the move by the new
-    # name reaches it.
-    assert _item_names(model) == {"P", "Q", "C"}
-    assert np.asarray(model.get_item("Q").transform.translation) == pytest.approx([6.0, 5.0, 0.0])
-    assert "ERG_RENAME_KEEPS_NAME" in diagnostics.codes()
+    assert _item_names(model) == {"P", "QQ", "C"}
+    assert np.asarray(model.get_item("QQ").transform.translation) == pytest.approx([6.0, 5.0, 0.0])
+    assert "ERG_RENAME_KEEPS_NAME" not in diagnostics.codes()
+
+
+def test_a_renamed_cut_group_takes_its_new_name(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _CUT_OF_TWO + 'RENAME(old_name = "X", new_name = "Y");')
+    assert model.get_cut_group("X") is None
+    assert _cut_area(model, "Y") == pytest.approx(_P_CUT + 1.0, rel=1e-4)
 
 
 def test_a_renamed_cut_target_group_keeps_its_items(tmp_path: Path) -> None:
@@ -1625,3 +1702,100 @@ def test_a_diagnostic_names_the_file_it_comes_from(tmp_path: Path) -> None:
     assert (Path(box.source).name, box.line) == ("part.gmm", 4)
     unknown = by_code["ERG_UNKNOWN_GEOMETRY_VALUE"]
     assert (Path(unknown.source).name, unknown.line) == ("model.erg", 4)
+
+
+# -- ROTATE / TRANSLATE assigned to another name: a copy ------------------------
+
+_SOURCE = (
+    "GEOMETRY A;\nA = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 100, thick = 0.002);\n"
+    "A = TRANSLATE(object_name = A, z_dist = 1.0);\n"
+)
+
+
+def _translation(model: GeometryModel, name: str) -> list[float]:
+    return [float(x) for x in np.asarray(model.get_item(name).transform.translation)]
+
+
+@pytest.mark.parametrize(
+    ("clear", "where"), [("FALSE", [2.0, 0.0, 1.0]), ("TRUE", [2.0, 0.0, 0.0])]
+)
+def test_an_assigned_translate_makes_a_moved_copy(
+    tmp_path: Path, clear: str, where: list[float]
+) -> None:
+    # The copy starts where the source is, unless clear = TRUE drops that.
+    model, diagnostics = build(
+        tmp_path,
+        _SOURCE + f"GEOMETRY B;\nB = TRANSLATE(object_name = A, x_dist = 2.0, clear = {clear});\n"
+        "GEOMETRY M;\nM = A + B;",
+    )
+    assert _built_items(model) == {"A", "B"}
+    assert _translation(model, "A") == pytest.approx([0.0, 0.0, 1.0])
+    assert _translation(model, "B") == pytest.approx(where)
+    assert "ERG_TRANSFORM_TARGET" not in diagnostics.codes()
+
+
+def test_a_copy_has_the_attributes_of_its_source_and_its_own_afterwards(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        _SOURCE + "GEOMETRY B;\nB = ROTATE(object_name = A, z_ang = 90.0);\n"
+        "DEFINE_GEOMETRY_ATTRIBUTES(geometry = B, shell_surfaces = {1}, nbase = 200);\n"
+        "GEOMETRY M;\nM = A + B;",
+    )
+    a, b = model.get_item("A").thermal_mesh, model.get_item("B").thermal_mesh
+    assert b.side1_thick == pytest.approx(a.side1_thick)
+    assert b.side1_thick > 0.0
+    assert (a.node1_start, b.node1_start) == (100, 200)
+
+
+def test_a_copied_group_names_its_parts_after_the_copy(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2") + "GEOMETRY G;\nG = P1 + P2;\n"
+        "GEOMETRY H;\nH = TRANSLATE(object_name = G, z_dist = 3.0);\nGEOMETRY M;\nM = G + H;",
+    )
+    assert _built_items(model) == {"P1", "P2", "H_P1", "H_P2"}
+    assert "ERG_COPY_PART_NAMES" in diagnostics.codes()
+
+
+def test_a_copied_box_cuts_where_the_copy_is(tmp_path: Path) -> None:
+    # The 2 x 2 box moved by 2 along x overlaps the 4 x 4 plate over 1 x 2.
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
+        "GEOMETRY B;\nB = SHELL_BOX(point1 = [1.0, 1.0, -1.0], point2 = [3.0, 1.0, -1.0], "
+        "point3 = [1.0, 3.0, -1.0], point4 = [1.0, 1.0, 1.0], sense = -1);\n"
+        "GEOMETRY K;\nK = TRANSLATE(object_name = B, x_dist = 2.0);\n"
+        "GEOMETRY X;\nX = P - K;",
+    )
+    assert _cut_area(model) == pytest.approx(16.0 - 2.0)
+
+
+def test_attribute_steps_are_per_direction_on_every_surface(tmp_path: Path) -> None:
+    # In DEFINE_GEOMETRY_ATTRIBUTES, ndelta1 is the step along direction 1 of
+    # every selected surface, not the step of surface 1.
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 2, nodes2 = 2);\n"
+        "DEFINE_GEOMETRY_ATTRIBUTES(geometry = P, shell_surfaces = {1,2}, nbase = 500, "
+        "ndelta1 = 2);",
+        name="P",
+    )
+    mesh = model.get_item("P").thermal_mesh
+    for side in (1, 2):
+        assert [mesh.node_of(i, j, side) for j in (0, 1) for i in (0, 1)] == [500, 502, 504, 506]
+
+
+def test_moving_or_copying_a_skipped_solid_is_no_error(tmp_path: Path) -> None:
+    # The solid's skip is reported once; moving it, copying it and summing the
+    # copy add notes, not errors.
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1") + "GEOMETRY S;\nS = SOLID_CYLINDER_PARAMS(radius = 1.0, hmax = 1.0);\n"
+        "S = TRANSLATE(object_name = S, z_dist = 1.0);\n"
+        "GEOMETRY T;\nT = TRANSLATE(object_name = S, z_dist = 1.0);\n"
+        "GEOMETRY M;\nM = P1 + T;",
+    )
+    assert _built_items(model) == {"P1"}
+    assert [d.code for d in diagnostics].count("ERG_SKIPPED_TRANSFORM") == 2
+    assert "ERG_SKIPPED_OPERAND" in diagnostics.codes()
+    assert not [d for d in diagnostics if d.severity == "error"]

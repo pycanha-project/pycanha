@@ -136,6 +136,9 @@ _FLAT_PRIMITIVES = (pcc.gmm.Rectangle, pcc.gmm.Triangle, pcc.gmm.Quadrilateral, 
 #: only has to reach past every model this reads.
 _HALF_SPACE_SIZE = 1.0e3
 
+#: Anything the scene tree holds.
+type _Geometry = GeometryItem | GeometryGroup | GeometryGroupCutted
+
 
 #: The environment of an optical row that names none.
 _DEFAULT_ENVIRONMENT = "default"
@@ -532,7 +535,7 @@ class _Builder:
                 line=line,
             )
         elif function in _TRANSFORMS:
-            self._apply_transform(function, call, line)
+            self._apply_transform(function, call, line, result=name)
         elif function == "SINGLE_COMBINATION":
             self._single_combination(name, call, line)
         elif function == "ASSEMBLE":
@@ -697,11 +700,10 @@ class _Builder:
             if self._is_removed(item):
                 return True
             holder = self._holder_of(item)
-            if isinstance(holder, GeometryGroupCutted):
-                # A cut group's targets are fixed when it is built.
+            if isinstance(holder, GeometryGroupCutted) and _is_last_target(holder, item):
+                # The cut would be left with nothing to cut.
                 return False
-            if holder is not None:
-                holder.remove_child(item)
+            self._replace_part(item, None)
             self._removed.append(item)
             self.diagnostics.info(
                 "ERG_FACE_REMOVED",
@@ -713,6 +715,35 @@ class _Builder:
 
     def _is_removed(self, geometry: object) -> bool:
         return any(geometry is removed for removed in self._removed)
+
+    def _replace_part(self, old: _Geometry, new: _Geometry | None) -> None:
+        """Put *new* where *old* is in the hierarchy, or take *old* out when None.
+
+        A group swaps the child.  A cut group fixes its targets and cutters when
+        it is built, so it is built again with the part replaced, and the new
+        cut group takes the old one's place in turn: in its own holder and
+        under every name that held it.  Nothing is in the model yet, so no
+        part is registered twice.
+        """
+        holder = self._holder_of(old)
+        if isinstance(holder, GeometryGroupCutted):
+            targets = [new if part is old else part for part in holder.targets]
+            cutters = [new if part is old else part for part in holder.cutters]
+            rebuilt = GeometryGroupCutted(
+                holder.name,
+                [part for part in targets if part is not None],
+                [part for part in cutters if isinstance(part, pcc.gmm.GeometryItem)],
+                holder.transform,
+            )
+            self._replace_part(holder, rebuilt)
+            for name, known in self.geometries.items():
+                if known is holder:
+                    self.geometries[name] = rebuilt
+            self._retired.append(holder)
+        elif holder is not None:
+            holder.remove_child(old)
+            if new is not None:
+                holder.add(new)
 
     def _holder_of(self, geometry: object) -> GeometryGroup | GeometryGroupCutted | None:
         """The group or cut group that holds *geometry* directly, if any.
@@ -726,13 +757,9 @@ class _Builder:
                 if id(node) in seen:
                     continue
                 seen.add(id(node))
-                if isinstance(node, GeometryGroupCutted):
-                    parts = [*node.targets, *node.cutters]
-                elif isinstance(node, GeometryGroup):
-                    parts = list(node.children)
-                else:
-                    continue
-                if any(part is geometry for part in parts):
+                if isinstance(node, GeometryGroup | GeometryGroupCutted) and any(
+                    part is geometry for part in _parts_of(node)
+                ):
                     return node
         return None
 
@@ -758,11 +785,12 @@ class _Builder:
         recursive = bool(args.raw("recursive")) if "recursive" in args else True
         name = expr.name
         holder = self._holder_of(self.geometries[name])
-        if isinstance(holder, GeometryGroupCutted):
-            # A cut group's targets and cutters are fixed when it is built.
-            self.diagnostics.unsupported(
-                "ERG_DELETE_IN_CUT",
-                f"{call.name} was not applied: '{name}' is part of the cut group '{holder.name}'",
+        refusal = _deletion_refusal(holder, self.geometries[name])
+        if refusal is not None:
+            self.diagnostics.warning(
+                "ERG_DELETE_REFUSED",
+                f"{call.name} was not applied: '{name}' is {refusal}, which a deletion "
+                "has to leave in place",
                 line=call.line,
             )
             return
@@ -772,15 +800,18 @@ class _Builder:
         self.consumed.discard(name)
         self._released.discard(name)
         self._deleted.append(geometry)
-        if holder is not None:
-            holder.remove_child(geometry)
-        if not recursive and isinstance(geometry, GeometryGroup):
-            for child in list(geometry.children):
-                geometry.remove_child(child)
-                for known_name, known in self.geometries.items():
-                    if known is child:
-                        self.consumed.discard(known_name)
-                        self._released.add(known_name)
+        self._replace_part(geometry, None)
+        if recursive or isinstance(geometry, GeometryItem):
+            return
+        parts = _parts_of(geometry)
+        if isinstance(geometry, GeometryGroup):
+            for part in parts:
+                geometry.remove_child(part)
+        # A cut group keeps its parts, but it is out of the hierarchy for good.
+        for known_name, known in self.geometries.items():
+            if any(known is part for part in parts):
+                self.consumed.discard(known_name)
+                self._released.add(known_name)
 
     def _rename(self, call: ast.Call) -> None:
         """``RENAME(old_name = "X", new_name = "Y")``, and the older
@@ -822,35 +853,24 @@ class _Builder:
             self._rename_geometry(old, new)
 
     def _rename_geometry(self, old: str, new: str) -> None:
-        geometry = self.geometries[old]
-        parent = self._holder_of(geometry)
-        del self.geometries[old]
-        renamed: GeometryItem | GeometryGroup | GeometryGroupCutted
-        if isinstance(parent, GeometryGroupCutted):
-            # Part of a cut group, which holds this object and cannot take
-            # another: the symbol is renamed, the geometry keeps its name.
-            renamed = geometry
-            self.diagnostics.info(
-                "ERG_RENAME_KEEPS_NAME",
-                f"'{old}' is now '{new}', but keeps its name '{old}' in the model: it "
-                f"is part of the cut group '{parent.name}'",
-            )
-        elif isinstance(geometry, GeometryItem):
+        geometry = self.geometries.pop(old)
+        name = self._core_name(new)
+        renamed: _Geometry
+        if isinstance(geometry, GeometryItem):
             renamed = GeometryItem(
-                self._core_name(new), geometry.primitive, geometry.thermal_mesh, geometry.transform
+                name, geometry.primitive, geometry.thermal_mesh, geometry.transform
             )
+            renamed.mesh_options_override = geometry.mesh_options_override
         elif isinstance(geometry, GeometryGroup):
             children = list(geometry.children)
             for child in children:
                 geometry.remove_child(child)
-            renamed = GeometryGroup(self._core_name(new), children, geometry.transform)
+            renamed = GeometryGroup(name, children, geometry.transform)
         else:
-            # A cut group keeps its core name: its targets cannot be handed to a
-            # new one here.  The symbol is still renamed.
-            renamed = geometry
-        if isinstance(parent, GeometryGroup) and renamed is not geometry:
-            parent.remove_child(geometry)
-            parent.add(renamed)
+            renamed = GeometryGroupCutted(
+                name, list(geometry.targets), list(geometry.cutters), geometry.transform
+            )
+        self._replace_part(geometry, renamed)
         self._retired.append(geometry)
         self.geometries[new] = renamed
         self._order[self._order.index(old)] = new
@@ -1418,22 +1438,35 @@ class _Builder:
         if old is new or any(node is old for node in _subtree(new)):
             return
         known = self._holder_of(old)
-        if isinstance(known, GeometryGroupCutted):
-            # A cut group's targets and cutters are fixed when it is built.
+        if known is None:
+            return
+        if (
+            isinstance(known, GeometryGroupCutted)
+            and any(part is old for part in known.cutters)
+            and not self._is_cutter(name, new)
+        ):
             self.diagnostics.unsupported(
                 "ERG_MEMBER_REDEFINED",
                 f"'{name}' is assigned again after it joined the cut group "
-                f"'{known.name}', which keeps the earlier definition",
+                f"'{known.name}' as a cutter, and the new definition is not a closed "
+                "primitive with sense = -1; the cut keeps the earlier definition",
             )
-        elif known is not None:
-            known.remove_child(old)
-            known.add(new)
+        else:
+            self._replace_part(old, new)
             self._rebound.append(old)
             self.diagnostics.info(
                 "ERG_MEMBER_REDEFINED",
                 f"'{name}' is assigned again after it joined '{known.name}'; "
                 f"'{known.name}' now holds the new definition, as in the source model",
             )
+
+    def _is_cutter(self, name: str, geometry: _Geometry) -> bool:
+        """Whether *geometry*, defined as *name*, can take a cutter's place as it is."""
+        return (
+            isinstance(geometry, GeometryItem)
+            and pcc.gmm.is_closed_solid(geometry.primitive)
+            and self.senses.get(name, 1) == -1
+        )
 
     # -- attributes --------------------------------------------------------
 
@@ -2075,8 +2108,32 @@ class _Builder:
 
     # -- transformations ---------------------------------------------------
 
-    def _apply_transform(self, function: str, call: ast.Call, line: int) -> None:
+    def _apply_transform(
+        self, function: str, call: ast.Call, line: int, *, result: str | None = None
+    ) -> None:
+        """``ROTATE`` / ``TRANSLATE`` of ``object_name``, called alone or assigned to *result*.
+
+        Assigned to another name (``Y = TRANSLATE(object_name = X, ...)``) the call
+        returns a moved copy and X stays where it is; assigned to the same
+        name, or called alone, it moves the object itself.
+        """
         target = call.args.get("object_name")
+        if (
+            isinstance(target, ast.Ref)
+            and target.name in self._skipped
+            and target.name not in self.geometries
+        ):
+            # Skipped on purpose, and reported once already; a copy of it is
+            # skipped too.
+            skipped = self._skipped[target.name]
+            if result is not None:
+                self._skipped[result] = skipped
+            self.diagnostics.info(
+                "ERG_SKIPPED_TRANSFORM",
+                f"{function} of '{target.name}', a {skipped} that was skipped, was not applied",
+                line=line,
+            )
+            return
         if not isinstance(target, ast.Ref) or target.name not in self.geometries:
             self.diagnostics.error(
                 "ERG_TRANSFORM_TARGET",
@@ -2104,11 +2161,82 @@ class _Builder:
                     ]
                 )
             )
-        geometry = self.geometries[target.name]
+        geometry = (
+            self._copy(target.name, result, line)
+            if result is not None and result != target.name
+            else self.geometries[target.name]
+        )
         clear = bool(args.raw("clear"))
         # `clear` discards the whole accumulated placement -- the translation as
         # well as the rotation -- rather than only the part this call sets.
         geometry.transform = change if clear else geometry.transform.compose(change)
+
+    def _copy(self, source: str, name: str, line: int) -> _Geometry:
+        """Make *name* a copy of *source*, which is left as it was.
+
+        The copy has everything the source has -- shape, placement, mesh,
+        materials and node numbers -- so a model that does not number it again
+        has the same node numbers on both.  The parts of a copied group have no
+        name in the file, so each one is named after the copy.
+        """
+        original = self.geometries[source]
+        parts: dict[int, GeometryItem] = {}
+        copy = self._copied(original, self._core_name(name), parts)
+        self._register(name, copy)
+        _copy_key(self.senses, source, name)
+        _copy_key(self.box_axes, source, name)
+        _copy_key(self.prism_corners, source, name)
+        _copy_key(self._boxes, source, name)
+        _copy_key(self._prisms, source, name)
+        faces = self._faces.get(source)
+        if faces is not None and all(id(face) in parts for face in faces):
+            self._faces[name] = [parts[id(face)] for face in faces]
+        if not isinstance(original, GeometryItem):
+            self.diagnostics.info(
+                "ERG_COPY_PART_NAMES",
+                f"'{name}' is a copy of '{source}'; its parts are named "
+                f"'{copy.name}_<part>' in the model",
+                line=line,
+            )
+        return copy
+
+    def _copied(
+        self, geometry: pcc.gmm.Geometry, name: str, parts: dict[int, GeometryItem]
+    ) -> _Geometry:
+        """A copy of the subtree *geometry*, named *name*; *parts* maps each item to its copy."""
+        if isinstance(geometry, pcc.gmm.GeometryItem):
+            return self._copied_item(geometry, name, parts)
+        if isinstance(geometry, pcc.gmm.GeometryGroupCutted):
+            return GeometryGroupCutted(
+                name,
+                [
+                    self._copied(part, self._part_name(name, part), parts)
+                    for part in geometry.targets
+                ],
+                [
+                    self._copied_item(part, self._part_name(name, part), parts)
+                    for part in geometry.cutters
+                ],
+                geometry.transform,
+            )
+        return GeometryGroup(
+            name,
+            [self._copied(part, self._part_name(name, part), parts) for part in geometry.children],
+            geometry.transform,
+        )
+
+    @staticmethod
+    def _copied_item(
+        item: pcc.gmm.GeometryItem, name: str, parts: dict[int, GeometryItem]
+    ) -> GeometryItem:
+        # The mesh is held by value, so building the item copies it.
+        copy = GeometryItem(name, item.primitive, item.thermal_mesh, item.transform)
+        copy.mesh_options_override = item.mesh_options_override
+        parts[id(item)] = copy
+        return copy
+
+    def _part_name(self, copy: str, part: pcc.gmm.Geometry) -> str:
+        return self._fresh_name(f"{copy}_{part.name}")
 
     # -- attribute overrides -----------------------------------------------
 
@@ -2203,7 +2331,9 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
 
     The statement writes ``optical = X`` for the surfaces it selects where a
     primitive writes ``opt1`` / ``opt2``; respelling it once here lets the one
-    attribute path serve both.
+    attribute path serve both.  Its ``ndelta1`` / ``ndelta2`` are the steps
+    along each direction of every selected surface, which a primitive spells
+    ``ndelta1_1``, ``ndelta2_1`` and so on -- not the steps of surfaces 1 and 2.
     """
     args = dict(call.args)
     for key, prefix in _SIDELESS_ATTRIBUTES.items():
@@ -2212,6 +2342,12 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
             continue
         for side in sides:
             args.setdefault(f"{prefix}{side}", expr)
+    for direction in (1, 2):
+        expr = args.pop(f"ndelta{direction}", None)
+        if expr is None:
+            continue
+        for side in sides:
+            args.setdefault(f"ndelta{side}_{direction}", expr)
     return dataclasses.replace(call, args=args)
 
 
@@ -2240,6 +2376,42 @@ def _move_key[V](table: dict[str, V], old: str, new: str) -> None:
     """Re-key *table*'s entry for *old* under *new*, if it has one."""
     if old in table:
         table[new] = table.pop(old)
+
+
+def _copy_key[V](table: dict[str, V], source: str, name: str) -> None:
+    """Give *name* the entry *table* has for *source*, if it has one."""
+    if source in table:
+        table[name] = table[source]
+
+
+def _parts_of(geometry: GeometryGroup | GeometryGroupCutted) -> list[pcc.gmm.Geometry]:
+    """The parts a group or a cut group holds directly: children, or targets and cutters."""
+    if isinstance(geometry, GeometryGroupCutted):
+        return [*geometry.targets, *geometry.cutters]
+    return list(geometry.children)
+
+
+def _is_last_target(holder: GeometryGroupCutted, geometry: object) -> bool:
+    """Whether *geometry* is the only thing *holder* cuts."""
+    targets = holder.targets
+    return len(targets) == 1 and targets[0] is geometry
+
+
+def _deletion_refusal(
+    holder: GeometryGroup | GeometryGroupCutted | None, geometry: object
+) -> str | None:
+    """Why *geometry* may not be deleted from *holder*, or None when it may.
+
+    A deletion has to leave a consistent hierarchy: a combination or a cut
+    keeps at least two parts, and a cut keeps at least one part to cut.
+    """
+    if holder is None:
+        return None
+    if len(_parts_of(holder)) < 3:
+        return f"one of the last two parts of '{holder.name}'"
+    if isinstance(holder, GeometryGroupCutted) and _is_last_target(holder, geometry):
+        return f"the only part '{holder.name}' cuts"
+    return None
 
 
 def _items_of(
