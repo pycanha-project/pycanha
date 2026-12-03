@@ -228,14 +228,15 @@ _KINDS = (
         "through_thickness",
         "through-thickness setting",
         "through-thickness settings",
-        "the conductors through the thickness are not changed by them",
+        "the two sides are linked through the bulk conductivity whatever they ask for",
         is_attribute=True,
     ),
     _Kind(
         "property_tables",
         "property table",
         "property tables",
-        "no property follows them",
+        "a bulk that names one takes its value at 0 °C; nothing follows the dependence",
+        is_attribute=True,
     ),
     _Kind(
         "side_labels",

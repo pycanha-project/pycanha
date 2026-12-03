@@ -24,9 +24,11 @@ geometry rather than raising:
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
+import itertools
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, get_args
 
 import numpy as np
 import pycanha_core as pcc
@@ -94,14 +96,57 @@ if TYPE_CHECKING:
     from ..lang.evaluate import Value
     from .mappings import BoxAxes, PrismCorners
 
-__all__ = ["read_erg_into"]
+__all__ = ["ErgTemperatureUnits", "read_erg_into"]
+
+#: The temperature scale of a geometry file's property tables.
+type ErgTemperatureUnits = Literal["C", "K"]
 
 #: Declaration keywords that introduce a geometry symbol.
 _GEOMETRY_KINDS = frozenset({"GEOMETRY", "SHELL", "ASSEMBLY"})
 
 #: The fields of a BULK value, as the language names them, and their place in the
 #: ``[density, specific heat, conductivity]`` triple.
-_BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2}
+_BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2, "cond1": 2}
+
+#: The conductivities of an orthotropic bulk that have no place in the triple.
+_DROPPED_BULK_FIELDS = frozenset({"cond2", "cond3"})
+
+#: 0 °C in each temperature scale a property table may use.
+_ZERO_CELSIUS = {"C": 0.0, "K": 273.15}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Property:
+    """A ``DEFINE_PROPERTY``: its dependence, interpolation and rows ``(x, value)``.
+
+    ``rows`` is empty when the data is not a table of pairs.
+    """
+
+    dependence: str
+    interpolation: str
+    rows: tuple[tuple[float, float], ...]
+
+    def problem(self) -> str | None:
+        """Why a bulk cannot take a value from this property, or None."""
+        if self.dependence.upper() != "TEMPERATURE":
+            return f"of dependence '{self.dependence}', where a bulk takes temperature tables only"
+        if not self.rows:
+            return "whose data is not a table of temperature and value pairs"
+        if any(b[0] < a[0] for a, b in itertools.pairwise(self.rows)):
+            return "whose temperatures are not in increasing order"
+        return None
+
+    def at(self, x: float) -> float:
+        """The value at temperature *x*; the end values hold outside the table."""
+        xs = [row[0] for row in self.rows]
+        ys = [row[1] for row in self.rows]
+        if self.interpolation.lower().replace("_", "-") == "step-wise":
+            return ys[max(bisect.bisect_right(xs, x) - 1, 0)]
+        return float(np.interp(x, xs, ys))
+
+    def covers(self, x: float) -> bool:
+        return self.rows[0][0] <= x <= self.rows[-1][0]
+
 
 #: Declaration keywords whose value is a plain number, string or point.
 _VALUE_KINDS = frozenset({"REAL", "INTEGER", "LOGICAL", "STRING", "POINT", "COORDINATE"})
@@ -197,6 +242,7 @@ class _Builder:
         diagnostics: DiagnosticCollector,
         *,
         prop_env: str | None = None,
+        temperature_units: ErgTemperatureUnits = "C",
     ) -> None:
         self.model = model
         self.diagnostics = diagnostics
@@ -204,6 +250,15 @@ class _Builder:
         #: None for the default rows.
         selected = _environment_key(prop_env)
         self.prop_env = None if selected == _DEFAULT_ENVIRONMENT else selected
+        #: The temperature scale of the property tables, "C" or "K".
+        self.temperature_units = temperature_units
+        #: Every DEFINE_PROPERTY read, by name.
+        self.properties: dict[str, _Property] = {}
+        #: Bulk values taken from a property table, as reported.
+        self._frozen: list[str] = []
+        #: Variables read by anything but another variable's value since they
+        #: were last set: redefining one of these changes what was built.
+        self._used_variables: set[str] = set()
         self.geometries: dict[str, GeometryItem | GeometryGroup | GeometryGroupCutted] = {}
         self.bulks: dict[str, pcc.gmm.BulkMaterial | None] = {}
         #: Every bulk's ``[density, specific heat, conductivity]`` as last set,
@@ -308,8 +363,41 @@ class _Builder:
                 + (" ..." if len(self._unnumbered) > 5 else ""),
             )
         self._report_environments()
+        self._report_frozen()
         self.deferred.apply(self.diagnostics)
         self._report_unhandled()
+
+    def _report_frozen(self) -> None:
+        """Say which bulk values came from a property table, and check the tables' scale."""
+        if not self._frozen:
+            return
+        zero = _ZERO_CELSIUS[self.temperature_units]
+        self.diagnostics.warning(
+            "ERG_PROPERTY_FROZEN",
+            f"{len(self._frozen)} bulk value(s) are the value of a property table at 0 °C "
+            f"(x = {zero:g} in its {self.temperature_units} scale); the temperature "
+            f"dependence is not kept: {', '.join(self._frozen[:5])}"
+            + (" ..." if len(self._frozen) > 5 else ""),
+        )
+        tables = {
+            name: table
+            for name, table in self.properties.items()
+            if table.dependence.upper() == "TEMPERATURE" and table.rows
+        }
+        below_zero = sorted(name for name, table in tables.items() if table.rows[0][0] < 0.0)
+        if self.temperature_units == "C" and tables and not below_zero:
+            self.diagnostics.warning(
+                "ERG_PROPERTY_SCALE",
+                f"none of the {len(tables)} temperature table(s) goes below 0, as one in "
+                "Celsius usually does; if they are in kelvin, read with "
+                'temperature_units="K"',
+            )
+        elif self.temperature_units == "K" and below_zero:
+            self.diagnostics.warning(
+                "ERG_PROPERTY_SCALE",
+                f"{len(below_zero)} temperature table(s) go below 0, which kelvin cannot: "
+                f"{', '.join(below_zero[:5])}" + (" ..." if len(below_zero) > 5 else ""),
+            )
 
     def _report_environments(self) -> None:
         """Say which optical rows went unused, and whether the selection matched any."""
@@ -549,6 +637,8 @@ class _Builder:
             )
             self._defer_construct(name, call, line)
         elif function in DEFERRED_CALLS:
+            if function == "DEFINE_PROPERTY":
+                self._define_property(name, call)
             self.deferred.add_call(
                 name, call.name, self._record_arguments(call), source=call.source, line=line
             )
@@ -888,7 +978,16 @@ class _Builder:
 
     # -- values and materials ----------------------------------------------
 
-    def _evaluate(self, expr: ast.Expr, line: int, *, quiet: bool = False) -> Value | None:
+    def _evaluate(
+        self, expr: ast.Expr, line: int, *, quiet: bool = False, use: bool = True
+    ) -> Value | None:
+        """*expr*'s value, or None (reported unless *quiet*).
+
+        With *use*, the variables read count as used by what is being built;
+        a variable's own value (``B = A * 2``) does not use A.
+        """
+        if use:
+            self._used_variables.update(_names_in(expr))
         if not quiet:
             self._report_unassigned_reads(expr, line)
         try:
@@ -980,7 +1079,11 @@ class _Builder:
         a corner silently at the origin is a modelling mistake worth naming.
         """
         name = statement.name
-        initial = None if statement.init is None else self._evaluate(statement.init, statement.line)
+        initial = (
+            None
+            if statement.init is None
+            else self._evaluate(statement.init, statement.line, use=False)
+        )
 
         # Multi-dimensional arrays keep their initialiser and stay usable whole;
         # only indexing one is refused, because the element order is what this
@@ -1030,8 +1133,8 @@ class _Builder:
             )
             return
 
-        position = self._evaluate(target.indices[0], line)
-        value = self._evaluate(statement.value, line)
+        position = self._evaluate(target.indices[0], line, use=False)
+        value = self._evaluate(statement.value, line, use=False)
         if position is None or value is None:
             return
         try:
@@ -1054,10 +1157,12 @@ class _Builder:
         self.variables[name] = tuple(elements)
 
     def _store_value(self, name: str, expr: ast.Expr, line: int) -> None:
-        value = self._evaluate(expr, line)
+        value = self._evaluate(expr, line, use=False)
         if value is None:
             return
-        if name in self.variables and self.variables[name] != value:
+        used = name in self._used_variables
+        self._used_variables.discard(name)
+        if used and name in self.variables and self.variables[name] != value:
             # The source format keeps the *reference*, not the number: a surface
             # given `semi_ang = S` follows S wherever it goes, so redefining a
             # variable changes every surface already written in terms of it.
@@ -1079,6 +1184,14 @@ class _Builder:
             # here on, so a later `X.COND = ...` does not change AL.
             self._set_bulk(name, list(self.bulk_values[expr.name]))
             return
+        if isinstance(expr, ast.Vector | ast.Array) and len(expr.items) == len(_BULK_FIELDS) - 1:
+            # A field may name a property table: [2700.0, cp, 167.0].
+            fields = ("DENSITY", "SP_HEAT", "COND")
+            items = tuple(
+                self._from_property(name, field, item, line)
+                for field, item in zip(fields, expr.items, strict=True)
+            )
+            expr = dataclasses.replace(expr, items=items)
         value = self._evaluate(expr, line)
         if value is None:
             return
@@ -1113,6 +1226,13 @@ class _Builder:
     def _bulk_field(self, name: str, field: str, expr: ast.Expr, line: int) -> None:
         """``X.COND = <expr>;``: one field of a bulk."""
         place = _BULK_FIELDS.get(field.lower())
+        if field.lower() in _DROPPED_BULK_FIELDS:
+            self.diagnostics.warning(
+                "ERG_ORTHOTROPIC_BULK",
+                f"bulk '{name}': {field} is dropped; only cond1 is kept as its conductivity",
+                line=line,
+            )
+            return
         if place is None:
             self.diagnostics.warning(
                 "ERG_BAD_BULK",
@@ -1120,7 +1240,7 @@ class _Builder:
                 line=line,
             )
             return
-        value = self._evaluate(expr, line)
+        value = self._evaluate(self._from_property(name, field.upper(), expr, line), line)
         if value is None:
             return
         if isinstance(value, tuple):
@@ -1225,26 +1345,102 @@ class _Builder:
             return
         args = self._arguments(call)
         kind = args.text("type", "Isotropic")
+        cond = "cond"
         if kind.lower() != "isotropic":
+            # An orthotropic bulk carries a conductivity per direction; the
+            # first is kept as the shell's single one.
+            cond = "cond1" if "cond1" in call.args else "cond"
+            dropped = ", ".join(
+                f"{key} = {_written(call.args[key])}"
+                for key in ("cond2", "cond3")
+                if key in call.args
+            )
             self.diagnostics.warning(
                 "ERG_ORTHOTROPIC_BULK",
-                f"bulk '{name}' is {kind}; only a single conductivity is kept",
+                f"bulk '{name}' is {kind}; {cond} is kept as its conductivity"
+                + (f", {dropped} dropped" if dropped else ""),
                 line=call.line,
             )
-        # An orthotropic bulk carries three conductivities; the first is kept
-        # and the diagnostic above says so.
-        conductivity = args.raw("cond")
-        components = _numbers(conductivity) if isinstance(conductivity, tuple) else []
         try:
             values = [
-                args.real("density", 0.0),
-                args.real("sp_heat", 0.0),
-                components[0] if components else args.real("cond", 0.0),
+                self._bulk_argument(name, call, key, field)
+                for key, field in (("density", "DENSITY"), ("sp_heat", "SP_HEAT"), (cond, "COND"))
             ]
             bulk_from_triple(name, values)  # validates the triple
             self._set_bulk(name, values)
         except (EvaluationError, TypeError, ValueError) as exc:
             self.diagnostics.warning("ERG_BAD_BULK", f"bulk '{name}': {exc}", line=call.line)
+
+    def _bulk_argument(self, bulk: str, call: ast.Call, key: str, field: str) -> float:
+        """One value of a DEFINE_BULK: a number, or a property table's value at 0 °C.
+
+        A value that is neither is reported and taken as 0, never silently.
+        """
+        expr = call.args.get(key)
+        if expr is None:
+            self.diagnostics.warning(
+                "ERG_BAD_BULK", f"bulk '{bulk}' has no {key}; 0 is used", line=call.line
+            )
+            return 0.0
+        expr = self._from_property(bulk, field, expr, call.line)
+        value = self._evaluate(expr, call.line, quiet=isinstance(expr, ast.Ref))
+        if isinstance(value, tuple):
+            # cond = [k1, k2, k3]: the first direction's.
+            value = next(iter(_numbers(value)), None)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return float(value)
+        self.diagnostics.warning(
+            "ERG_BAD_BULK",
+            f"bulk '{bulk}': {key} = {_written(expr)} is not a number or a property table; "
+            "0 is used",
+            line=call.line,
+        )
+        return 0.0
+
+    def _define_property(self, name: str, call: ast.Call) -> None:
+        """Keep a ``DEFINE_PROPERTY`` table, for the bulks that name it."""
+        args = self._arguments(call)
+        numbers = _flat_numbers(args.raw("data"))
+        rows: tuple[tuple[float, float], ...] = ()
+        if numbers and len(numbers) % 2 == 0:
+            rows = tuple(zip(numbers[0::2], numbers[1::2], strict=True))
+        self.properties[name] = _Property(
+            dependence=args.text("dependence", ""),
+            interpolation=args.text("interpolation", "linear"),
+            rows=rows,
+        )
+
+    def _from_property(self, bulk: str, field: str, expr: ast.Expr, line: int) -> ast.Expr:
+        """*expr*, or -- when it names a property -- that property's value at 0 °C.
+
+        A bulk's specific heat and conductivity may be a temperature table.  The
+        model holds one number, so the table's value at 0 °C is used and
+        reported once per read; a property that gives no value is an error.
+        """
+        if not isinstance(expr, ast.Ref) or len(expr.path) != 1:
+            return expr
+        prop = expr.name
+        if prop not in self.properties and self.declared.get(prop) != "PROPERTY":
+            return expr
+        table = self.properties.get(prop)
+        if field == "DENSITY":
+            problem: str | None = "for a density, which the source format refuses"
+        elif table is None:
+            problem = "that is declared but has no DEFINE_PROPERTY before this bulk"
+        else:
+            problem = table.problem()
+        if table is None or problem is not None:
+            self.diagnostics.error(
+                "ERG_PROPERTY_UNUSABLE",
+                f"bulk '{bulk}': {field} = {prop}, a property {problem}; 0 is used",
+                line=line,
+            )
+            return ast.Num(0.0, line=expr.line, end_line=expr.end_line, source=expr.source)
+        zero = _ZERO_CELSIUS[self.temperature_units]
+        value = table.at(zero)
+        outside = "" if table.covers(zero) else ", end of the table"
+        self._frozen.append(f"{bulk}.{field} = {prop} ({value:g}{outside})")
+        return ast.Num(value, line=expr.line, end_line=expr.end_line, source=expr.source)
 
     def _symbol_argument(self, call: ast.Call, name: str) -> str | None:
         """The bare symbol an argument names, e.g. ``optical = Low_e``."""
@@ -1522,10 +1718,9 @@ class _Builder:
             value = args.raw(key)
             if value is not None:
                 through[key] = value
-        bulk_only = str(through.get("through_cond", "BULK")).upper() == "BULK" and not any(
-            through.get(key) for key in ("conductance", "emittance")
-        )
-        if through and not bulk_only:
+        # conductance / emittance only count with EFFECTIVE, so a BULK shell
+        # (the default) has nothing left unapplied.
+        if str(through.get("through_cond", "BULK")).upper() != "BULK":
             self.deferred.through_thickness.append(
                 ThroughThickness(
                     name=name, function=call.name, arguments=through, source=call.source, line=line
@@ -1746,18 +1941,7 @@ class _Builder:
                 "which changes its meaning",
                 line=line,
             )
-        for key, code, what in (
-            ("through_cond", "ERG_THROUGH_THICKNESS", "through-thickness conductor generation"),
-            ("conductance", "ERG_THROUGH_THICKNESS", "through-thickness conductance"),
-            ("emittance", "ERG_THROUGH_THICKNESS", "through-thickness emittance"),
-        ):
-            if key in args and args.raw(key) not in (0.0, 0, "BULK", "NONE"):
-                self.diagnostics.warning(
-                    code,
-                    f"'{name}': {what} ({key} = {args.raw(key)!r}) is dropped; no couplings "
-                    "are generated from it",
-                    line=line,
-                )
+        self._report_through_thickness(name, args, line)
         for prefix, code, what in (
             ("label", "ERG_DROPPED_LABEL", "node label"),
             ("criticality", "ERG_DROPPED_CRITICALITY", "radiative criticality"),
@@ -1772,6 +1956,44 @@ class _Builder:
                         f"({args.raw(f'{prefix}{side}')!r}) is dropped",
                         line=line,
                     )
+
+    def _report_through_thickness(self, name: str, args: Arguments, line: int) -> None:
+        """``through_cond`` other than BULK: the model still links the sides through the bulk.
+
+        ``conductance`` and ``emittance`` only count with ``EFFECTIVE``; under
+        ``BULK`` the source format ignores them too, so they are not reported.
+        """
+        if "through_cond" not in args:
+            return
+        setting = str(args.raw("through_cond")).upper()
+        if setting == "BULK":
+            return
+        if setting == "NONE":
+            self.diagnostics.error(
+                "ERG_THROUGH_THICKNESS",
+                f"'{name}': through_cond = NONE asks for no conductor through the thickness; "
+                "the two sides are linked through the bulk conductivity instead",
+                line=line,
+            )
+        elif setting == "EFFECTIVE":
+            given = ", ".join(
+                f"{key} = {args.raw(key)!r}" for key in ("conductance", "emittance") if key in args
+            )
+            self.diagnostics.error(
+                "ERG_THROUGH_THICKNESS",
+                f"'{name}': through_cond = EFFECTIVE"
+                + (f" ({given})" if given else "")
+                + " is not applied; the two sides are linked through the bulk conductivity "
+                "instead",
+                line=line,
+            )
+        else:
+            self.diagnostics.warning(
+                "ERG_THROUGH_THICKNESS",
+                f"'{name}': through_cond = {args.raw('through_cond')!r} is not a known setting; "
+                "the two sides are linked through the bulk conductivity",
+                line=line,
+            )
 
     # -- composition -------------------------------------------------------
 
@@ -2452,6 +2674,60 @@ def _numbers(value: object) -> list[float]:
     return [float(item) for item in value if isinstance(item, int | float)]
 
 
+def _flat_numbers(value: object) -> list[float]:
+    """Every number of a (possibly nested) vector literal, in order; [] if any item is not one."""
+    if not isinstance(value, tuple):
+        return []
+    numbers: list[float] = []
+    for item in value:
+        if isinstance(item, tuple):
+            inner = _flat_numbers(item)
+            if not inner:
+                return []
+            numbers.extend(inner)
+        elif isinstance(item, int | float) and not isinstance(item, bool):
+            numbers.append(float(item))
+        else:
+            return []
+    return numbers
+
+
+def _written(expr: ast.Expr) -> str:
+    """A short rendering of *expr* for a diagnostic."""
+    if isinstance(expr, ast.Num):
+        return f"{expr.value:g}"
+    if isinstance(expr, ast.Str):
+        return f'"{expr.value}"'
+    if isinstance(expr, ast.Ref):
+        return ".".join(expr.path)
+    if isinstance(expr, ast.Vector | ast.Array):
+        return "[" + ", ".join(_written(item) for item in expr.items) + "]"
+    return "an expression"
+
+
+def _names_in(expr: ast.Expr) -> set[str]:
+    """Every symbol *expr* reads, by its leading name."""
+    names: set[str] = set()
+    pending: list[ast.Expr] = [expr]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Ref):
+            names.add(current.name)
+        elif isinstance(current, ast.Index):
+            names.add(current.name)
+            pending.extend(current.indices)
+        elif isinstance(current, ast.BinOp):
+            pending.extend((current.left, current.right))
+        elif isinstance(current, ast.UnaryOp):
+            pending.append(current.operand)
+        elif isinstance(current, ast.Vector | ast.Array):
+            pending.extend(current.items)
+        elif isinstance(current, ast.Call):
+            pending.extend(current.args.values())
+            pending.extend(current.positional)
+    return names
+
+
 def _iter_indices(expr: ast.Expr) -> Iterable[ast.Index]:
     """Every array read inside *expr*, however deeply nested."""
     pending: list[ast.Expr] = [expr]
@@ -2503,6 +2779,7 @@ def read_erg_into(
     on_diagnostic: Callable[[Diagnostic], None] | None = None,
     prop_env: str | None = None,
     relocate_includes: bool = False,
+    temperature_units: ErgTemperatureUnits = "C",
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
 
@@ -2514,9 +2791,16 @@ def read_erg_into(
     include paths written for another folder are moved to this one: see
     :mod:`pycanha.io.esatan.includes`.
 
+    *temperature_units* is the scale (``"C"`` or ``"K"``) of the temperature
+    axis of the file's property tables.  A bulk that names a table takes its
+    value at 0 °C, which is x = 0 or x = 273.15 depending on it.
+
     Returns the diagnostics produced, which is how a caller finds out what the
     source expressed that the model does not.
     """
+    if temperature_units not in get_args(ErgTemperatureUnits.__value__):
+        msg = f'temperature_units must be "C" or "K", not {temperature_units!r}'
+        raise ValueError(msg)
     collector = DiagnosticCollector(
         source=str(path),
         strict=strict,
@@ -2539,7 +2823,7 @@ def read_erg_into(
             "ERG_MODEL_NAME",
             f"the file declares model '{parsed.name}'; it was read into '{model.name}'",
         )
-    builder = _Builder(model, collector, prop_env=prop_env)
+    builder = _Builder(model, collector, prop_env=prop_env, temperature_units=temperature_units)
     builder.run(parsed)
     collector._deferred = builder.deferred
     collector.report()

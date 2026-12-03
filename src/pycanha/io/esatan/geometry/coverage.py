@@ -183,7 +183,9 @@ _INVENTORY: Mapping[str, _Entry] = {
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
     ),
     "through_cond / conductance / emittance": _Entry(
-        "attribute", "no through-thickness couplings are generated", status="dropped"
+        "attribute",
+        "NONE and EFFECTIVE are errors: the sides are linked through the bulk",
+        status="dropped",
     ),
     "insulation1 / insulation2": _Entry("attribute", status="dropped"),
     "sense on a non-cutter": _Entry("attribute", "has no effect except on cutting", status="n/a"),
@@ -192,7 +194,9 @@ _INVENTORY: Mapping[str, _Entry] = {
         "material", "[density, specific heat, conductivity]", status="supported"
     ),
     "DEFINE_BULK": _Entry("material", status="supported"),
-    "orthotropic bulk": _Entry("material", "only the first conductivity is kept", status="lossy"),
+    "orthotropic bulk": _Entry(
+        "material", "cond1 is kept as the single conductivity", status="lossy"
+    ),
     "OPTICAL + 8-value row": _Entry(
         "material", "the two diffuse reflectivities are derived", status="supported"
     ),
@@ -241,7 +245,9 @@ _INVENTORY: Mapping[str, _Entry] = {
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
     "PROPERTY / DEFINE_PROPERTY": _Entry(
-        "statement", "kept as a record of the read, not applied", status="unsupported"
+        "statement",
+        "a bulk takes the value at 0 °C (ERG_PROPERTY_FROZEN); no dependence is kept",
+        status="unsupported",
     ),
     "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
     "DEFINE_CONDUCTIVE_INTERFACE": _Entry(

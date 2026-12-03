@@ -12,6 +12,7 @@ import math
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pycanha_core as pcc
@@ -29,6 +30,10 @@ from pycanha.gmm.mesh import ops as mesh_ops
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.geometry import cuts_to_esatan_mesh, esatan_mesh_to_cuts
 from pycanha.io.esatan.lang.parser import _blank_stray_comment_ends
+
+if TYPE_CHECKING:
+    from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector
+    from pycanha.io.esatan.geometry.builder import ErgTemperatureUnits
 
 DISC_ERG = Path(__file__).resolve().parents[2] / "data" / "esatan" / "DISC" / "DISC.erg"
 
@@ -1799,3 +1804,176 @@ def test_moving_or_copying_a_skipped_solid_is_no_error(tmp_path: Path) -> None:
     assert [d.code for d in diagnostics].count("ERG_SKIPPED_TRANSFORM") == 2
     assert "ERG_SKIPPED_OPERAND" in diagnostics.codes()
     assert not [d for d in diagnostics if d.severity == "error"]
+
+
+# -- property tables, orthotropic bulks, through-thickness ------------------
+
+# cp(T): 500 at -100, 800 at 0, 1000 at 100.
+_CP_TABLE = (
+    "REAL cp_data[3, 2] = {-100.0, 500.0, 0.0, 800.0, 100.0, 1000.0};\n"
+    'PROPERTY cp = DEFINE_PROPERTY(data = cp_data, dependence = "TEMPERATURE");\n'
+)
+
+
+def _shell(bulk: str, extra: str = "") -> str:
+    return (
+        "GEOMETRY P;\n"
+        f"P = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = {bulk}, thick = 0.001{extra});"
+    )
+
+
+def _read_bulk(tmp_path: Path, body: str, temperature_units: ErgTemperatureUnits = "C") -> tuple:
+    """Read *body* with a plate P and return P's side-1 material and the diagnostics."""
+    path = tmp_path / "model.erg"
+    path.write_text(f"BEGIN_MODEL M\n{body}\nEND_MODEL\n", encoding="utf-8")
+    model = GeometryModel("M")
+    diagnostics = model.io.read_esatan_erg(path, temperature_units=temperature_units)
+    return model.get_item("P").thermal_mesh.side1_material, diagnostics
+
+
+def _of(diagnostics: DiagnosticCollector, code: str) -> list[Diagnostic]:
+    return [d for d in diagnostics.items if d.code == code]
+
+
+def test_a_bulk_naming_a_property_takes_its_value_at_zero_celsius(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        _CP_TABLE + "BULK A;\nDEFINE_BULK (bulk = A, density = 2700.0, sp_heat = cp, "
+        'type = "Isotropic", cond = cp);\n' + _shell("A"),
+    )
+    assert (material.density, material.specific_heat, material.conductivity) == (
+        2700.0,
+        800.0,
+        800.0,
+    )
+    (frozen,) = _of(diagnostics, "ERG_PROPERTY_FROZEN")
+    assert frozen.severity == "warning"
+    assert "A.SP_HEAT = cp (800)" in frozen.message
+    assert "A.COND = cp (800)" in frozen.message
+    # The table spans negative temperatures, so a Celsius axis is plausible.
+    assert not _of(diagnostics, "ERG_PROPERTY_SCALE")
+
+
+def test_a_kelvin_table_is_read_at_273_15(tmp_path: Path) -> None:
+    # Linear between (200, 500) and (300, 1000): 500 + 73.15 * 5 = 865.75.
+    table = (
+        "REAL k_data[4] = {200.0, 500.0, 300.0, 1000.0};\n"
+        'PROPERTY k = DEFINE_PROPERTY(data = k_data, dependence = "TEMPERATURE");\n'
+    )
+    body = table + "BULK A = [2700.0, k, 1.0];\n" + _shell("A")
+    material, diagnostics = _read_bulk(tmp_path, body, temperature_units="K")
+    assert material.specific_heat == pytest.approx(865.75)
+    assert not _of(diagnostics, "ERG_PROPERTY_SCALE")
+    # Read as Celsius, x = 0 lies below the table: its first value, and a
+    # warning that the axis looks like kelvin.
+    material, diagnostics = _read_bulk(tmp_path, body)
+    assert material.specific_heat == 500.0
+    assert "end of the table" in _of(diagnostics, "ERG_PROPERTY_FROZEN")[0].message
+    (scale,) = _of(diagnostics, "ERG_PROPERTY_SCALE")
+    assert 'temperature_units="K"' in scale.message
+
+
+def test_a_celsius_table_read_as_kelvin_is_flagged(tmp_path: Path) -> None:
+    _, diagnostics = _read_bulk(
+        tmp_path, _CP_TABLE + "BULK A = [2700.0, cp, 1.0];\n" + _shell("A"), temperature_units="K"
+    )
+    assert _of(diagnostics, "ERG_PROPERTY_SCALE")
+
+
+def test_a_step_wise_table_takes_the_step_it_is_on(tmp_path: Path) -> None:
+    material, _ = _read_bulk(
+        tmp_path,
+        "REAL d[3, 2] = {-100.0, 500.0, -10.0, 700.0, 50.0, 1000.0};\n"
+        'PROPERTY cp = DEFINE_PROPERTY(data = d, dependence = "TEMPERATURE", '
+        'interpolation = "step-wise");\n' + "BULK A = [2700.0, cp, 1.0];\n" + _shell("A"),
+    )
+    assert material.specific_heat == 700.0
+
+
+def test_bulk_fields_and_triples_take_property_values(tmp_path: Path) -> None:
+    material, _ = _read_bulk(
+        tmp_path,
+        _CP_TABLE + "BULK A;\nA = [10.0, 20.0, 30.0];\nA.COND = cp;\n" + _shell("A"),
+    )
+    assert (material.density, material.specific_heat, material.conductivity) == (
+        10.0,
+        20.0,
+        800.0,
+    )
+
+
+def test_a_property_that_gives_no_value_is_an_error_not_a_silent_zero(tmp_path: Path) -> None:
+    cases = {
+        "density": _CP_TABLE + "BULK A = [cp, 900.0, 1.0];\n",
+        "time": "REAL d[4] = {0.0, 1.0, 10.0, 2.0};\n"
+        'PROPERTY cp = DEFINE_PROPERTY(data = d, dependence = "TIME");\n'
+        "BULK A = [2700.0, cp, 1.0];\n",
+        "undefined": "PROPERTY cp;\nBULK A = [2700.0, cp, 1.0];\n",
+    }
+    for case, body in cases.items():
+        _, diagnostics = _read_bulk(tmp_path, body + _shell("A"))
+        (unusable,) = _of(diagnostics, "ERG_PROPERTY_UNUSABLE")
+        assert unusable.severity == "error", case
+        assert "0 is used" in unusable.message, case
+
+
+def test_a_define_bulk_value_that_is_not_a_number_is_reported(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        'BULK A;\nDEFINE_BULK (bulk = A, density = 2700.0, sp_heat = unknown, type = "Isotropic", '
+        "cond = 1.0);\n" + _shell("A"),
+    )
+    assert material.specific_heat == 0.0
+    assert any("sp_heat" in d.message for d in _of(diagnostics, "ERG_BAD_BULK"))
+
+
+def test_an_orthotropic_bulk_keeps_cond1(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        "BULK O;\nDEFINE_BULK (bulk = O, density = 1900.0, sp_heat = 700.0, "
+        'type = "Orthotropic", cond1 = 150.0, cond2 = 140.0, cond3 = 1.0);\n' + _shell("O"),
+    )
+    assert material.conductivity == 150.0
+    (note,) = _of(diagnostics, "ERG_ORTHOTROPIC_BULK")
+    assert "cond2 = 140" in note.message
+    assert "cond3 = 1" in note.message
+
+
+def test_through_cond_none_and_effective_are_errors(tmp_path: Path) -> None:
+    for setting, extra in (("NONE", ""), ("EFFECTIVE", ", conductance = 5.0")):
+        _, diagnostics = _read_bulk(
+            tmp_path,
+            "BULK A = [2700.0, 900.0, 1.0];\n"
+            + _shell("A", f', through_cond = "{setting}"{extra}'),
+        )
+        (note,) = _of(diagnostics, "ERG_THROUGH_THICKNESS")
+        assert note.severity == "error", setting
+        assert "through the bulk" in note.message
+    # Under BULK the source format ignores conductance and emittance too.
+    _, diagnostics = _read_bulk(
+        tmp_path,
+        "BULK A = [2700.0, 900.0, 1.0];\n"
+        + _shell("A", ', through_cond = "BULK", conductance = 5.0, emittance = 0.5'),
+    )
+    assert not _of(diagnostics, "ERG_THROUGH_THICKNESS")
+
+
+def test_a_rebound_variable_is_reported_only_after_it_was_used(tmp_path: Path) -> None:
+    _, diagnostics = _read_bulk(
+        tmp_path,
+        "REAL W = 1.0;\nW = 2.0;\nBULK A = [2700.0, 900.0, 1.0];\n" + _shell("A"),
+    )
+    assert not _of(diagnostics, "ERG_REBOUND_VARIABLE")
+    _, diagnostics = _read_bulk(
+        tmp_path,
+        "REAL W = 1.0;\nBULK A = [2700.0, 900.0, W];\nW = 2.0;\n" + _shell("A"),
+    )
+    assert _of(diagnostics, "ERG_REBOUND_VARIABLE")
+
+
+def test_temperature_units_must_be_c_or_k(tmp_path: Path) -> None:
+    path = tmp_path / "model.erg"
+    path.write_text("BEGIN_MODEL M\nEND_MODEL\n", encoding="utf-8")
+    units = cast("ErgTemperatureUnits", "F")
+    with pytest.raises(ValueError, match="temperature_units"):
+        GeometryModel("M").io.read_esatan_erg(path, temperature_units=units)
