@@ -4,10 +4,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import h5py
 import numpy as np
@@ -24,7 +25,7 @@ from pycanha.io.esatan.preprocessor import (
     sanitise_d_notation,
     strip_data_comments,
 )
-from pycanha.io.esatan.statement_translator import count_statements, translate_block
+from pycanha.io.esatan.statement_translator import code_lines, count_statements, translate_block
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
     from pycanha.thermalmodel import ThermalModel
 
 _KELVIN_OFFSET: Final[float] = 273.15
+# The Stefan-Boltzmann constant of the solvers.
+_STEFAN_BOLTZMANN: Final[float] = 5.670374419e-8
 _ANALYSIS_GROUP: Final[str] = "AnalysisSet1"
 _DATA_GROUP: Final[str] = "DataGroup1"
 _NODE_ATTRIBUTE_INDICES: Final[dict[str, int]] = {
@@ -102,6 +105,15 @@ _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
 _DATA_BLOCKS: Final[frozenset[str]] = frozenset(
     {"$LOCALS", "$NODES", "$CONDUCTORS", "$CONSTANTS", "$ARRAYS"}
 )
+_OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
+    "$EVENTS",
+    "$SUBROUTINES",
+    "$INITIAL",
+    "$EXECUTION",
+    "$VARIABLES1",
+    "$VARIABLES2",
+    "$OUTPUTS",
+)
 
 _MODEL_RE = re.compile(r"\$MODEL\s+([A-Za-z_][A-Za-z0-9_]*)([^\n]*)")
 _ENDMODEL_RE = re.compile(r"\$ENDMODEL\b[^\n]*")
@@ -155,6 +167,20 @@ _ARRAY_1D_RE = re.compile(
     re.DOTALL,
 )
 _TABLE_KEYWORD_RE = re.compile(r"^\s*\$TABLE\b", re.MULTILINE)
+# A node temperature in an expression (``T12``).
+_NODE_T_REF_RE = re.compile(r"\bT(\d+)\b", re.IGNORECASE)
+# The offset of the deck's temperature scale from kelvin, read in an expression.
+_TABS_RE = re.compile(r"(?<![\w.])TABS(?![\w.])", re.IGNORECASE)
+# A literal with a temperature unit (``72.5[K]``); its sign is found apart.
+_DESIGNATED_RE = re.compile(
+    r"(?<![\w.])((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*\[\s*([A-Za-z])\s*\]"
+)
+# A number in an expression, not a digit of a name.
+_LITERAL_RE = re.compile(r"(?<![\w.])\.?\d")
+# What may stand before the sign of a literal for the sign to be the literal's.
+_UNARY_CONTEXT: Final[str] = "=(,*/"
+
+type TemperatureUnits = Literal["auto", "C", "K"] | float
 
 
 @dataclass(frozen=True)
@@ -218,6 +244,14 @@ class ESATANReader:
         self._locals: dict[str, str] = {}
         # Initial node temperatures (recorded as nodes are parsed).
         self._initial_temps: dict[int, float] = {}
+        # Kelvin = a temperature of the deck + this offset (the deck's TABS).
+        self._temperature_offset = _KELVIN_OFFSET
+        # TABS or STEFAN set in $CONSTANTS, which rules out unit designators.
+        self._scale_reset = False
+        # $MODEL ..., TEMP = K: the literal temperatures of $NODES are in kelvin.
+        self._nodes_in_kelvin = False
+        # Nodes whose T is an expression with a literal while TEMP = K.
+        self._kelvin_expressions: list[int] = []
         # Parsed $ARRAYS (currently informational; see intrinsics.py).
         self._arrays: dict[str, np.ndarray] = {}
         # Non-numeric NODE/CONDUCTOR expressions, attached as formulas only
@@ -419,6 +453,7 @@ class ESATANReader:
         emit_python_script: bool = False,
         python_script_path: str | Path | None = None,
         relocate_includes: bool = False,
+        temperature_units: TemperatureUnits = "auto",
     ) -> None:
         """Parse a complete ESATAN ``.d`` file end-to-end.
 
@@ -432,7 +467,19 @@ class ESATANReader:
         An ``$INCLUDE`` that cannot be found raises.  ``relocate_includes=True``
         reads include paths written for another folder from this deck's folder
         (or one above it), with one old -> new folder pair for the whole read.
+
+        The model's temperatures are in kelvin; ``temperature_units`` gives
+        the scale of the deck's: ``"C"``, ``"K"`` or the offset to add to
+        them (the deck's ``TABS``). ``"auto"`` takes the ``TABS`` the deck
+        sets, or 273.15 when it sets none, and raises when the deck sets it
+        more than once or to something that is not a number. With an
+        explicit scale, a different ``TABS`` in the deck is a warning. The
+        scale applies to node temperatures, to ``Tn`` and ``TABS`` in
+        expressions, and to temperature formulas; literals with a unit
+        (``72.5[K]``) and the literal temperatures of a ``$MODEL`` with
+        ``TEMP = K`` are taken in their own unit.
         """
+        units = _checked_temperature_units(temperature_units)
         path = Path(filepath)
         raw = expand_includes(path, relocate_includes=relocate_includes)
         sanitised = sanitise_d_notation(raw)
@@ -458,11 +505,11 @@ class ESATANReader:
                 "of another one; submodels are not supported yet."
             )
             raise EsatanParseError(msg)
+        self._nodes_in_kelvin = False
+        self._kelvin_expressions = []
         model_match = _MODEL_RE.search(sanitised)
         if model_match is not None:
-            options = (model_match.group(2) or "").strip().lstrip(",").strip()
-            if options:
-                log.warning(f"$MODEL {model_match.group(1)}: options {options!r} are not applied")
+            self._apply_model_options(model_match.group(1), model_match.group(2) or "")
             # ThermalModel.name is a read-only property that proxies the owned
             # TMM, so set the name on the TMM (which always has a setter).
             self._tmm.name = model_match.group(1)
@@ -475,6 +522,7 @@ class ESATANReader:
         # Process in fixed order regardless of file order.
         if "$LOCALS" in self._block_texts:
             self.parse_locals(self._block_texts["$LOCALS"])
+        self._set_temperature_scale(units, path.name)
         if "$CONSTANTS" in self._block_texts:
             self.parse_constants(self._block_texts["$CONSTANTS"])
         if "$ARRAYS" in self._block_texts:
@@ -489,15 +537,7 @@ class ESATANReader:
         self._apply_pending_formulas()
 
         # Imperative blocks: translate best-effort to Python (no model change).
-        for block in (
-            "$EVENTS",
-            "$SUBROUTINES",
-            "$INITIAL",
-            "$EXECUTION",
-            "$VARIABLES1",
-            "$VARIABLES2",
-            "$OUTPUTS",
-        ):
+        for block in _OPERATIONS_BLOCKS:
             if block in self._block_texts:
                 method = getattr(self, "parse_" + block.lstrip("$").lower())
                 method(self._block_texts[block])
@@ -532,6 +572,132 @@ class ESATANReader:
                 block_text = strip_data_comments(block_text)
             out[keyword] = block_text
         return out
+
+    # ------------------------------------------------------ temperature scale
+
+    def _apply_model_options(self, model: str, text: str) -> None:
+        """Apply the ``TEMP`` option of the ``$MODEL`` line; the others are warned about."""
+        ignored: list[str] = []
+        for option in _split_top_level(text, ","):
+            key, _, value = option.partition("=")
+            if key.strip().upper() != "TEMP":
+                ignored.append(option)
+                continue
+            unit = value.strip().upper()
+            if unit not in ("C", "K"):
+                msg = f"$MODEL {model}: TEMP = {value.strip()} is not supported; only C and K are"
+                raise EsatanParseError(msg)
+            self._nodes_in_kelvin = unit == "K"
+        if ignored:
+            log.warning(f"$MODEL {model}: options {', '.join(ignored)!r} are not applied")
+
+    def _set_temperature_scale(self, units: TemperatureUnits, source: str) -> None:
+        """Set the offset from the deck's temperatures to kelvin; see ``parse_analysis_file``."""
+        constants = _apply_substitutions(self._block_texts.get("$CONSTANTS", ""), self._locals)
+        operations = [
+            (block, self._block_texts[block])
+            for block in _OPERATIONS_BLOCKS
+            if block in self._block_texts
+        ]
+        tabs = _settings("TABS", constants, operations)
+        stefan = _settings("STEFAN", constants, operations)
+        self._scale_reset = any(block == "$CONSTANTS" for block, _ in tabs + stefan)
+        if self._nodes_in_kelvin and self._scale_reset:
+            msg = (
+                f"{source}: the $MODEL option TEMP = K needs the default TABS and STEFAN, "
+                "and $CONSTANTS sets one of them"
+            )
+            raise EsatanParseError(msg)
+
+        retry = 'pass temperature_units ("C", "K" or the offset to kelvin) to set the scale'
+        if units == "auto":
+            if len(tabs) > 1:
+                blocks = ", ".join(block for block, _ in tabs)
+                msg = f"{source}: TABS is set {len(tabs)} times ({blocks}); {retry}"
+                raise EsatanParseError(msg)
+            offset = _KELVIN_OFFSET
+            if tabs:
+                block, expr = tabs[0]
+                value = _number(expr)
+                if value is None:
+                    msg = f"{source}: TABS = {expr} in {block} is not a number; {retry}"
+                    raise EsatanParseError(msg)
+                offset = value
+        else:
+            offset = {"C": _KELVIN_OFFSET, "K": 0.0}[units] if isinstance(units, str) else units
+            for block, expr in tabs:
+                value = _number(expr)
+                if value is None or not math.isclose(value, offset, abs_tol=1e-9):
+                    log.warning(
+                        f"{source}: TABS = {expr} in {block} is not applied; "
+                        f"temperature_units = {units!r} reads the temperatures with "
+                        f"TABS = {offset!r}"
+                    )
+        for block, expr in stefan:
+            value = _number(expr)
+            if value is None or not math.isclose(value, _STEFAN_BOLTZMANN, rel_tol=1e-6):
+                log.warning(
+                    f"{source}: STEFAN = {expr} in {block} is not applied; the solvers "
+                    f"use {_STEFAN_BOLTZMANN!r}"
+                )
+        self._temperature_offset = offset
+        log.info(f"{source}: temperatures read with TABS = {offset!r} (kelvin = value + TABS)")
+
+    def _deck_expression(self, expr: str) -> str:
+        """``expr`` with ``TABS`` and the literals with a unit as numbers of the deck's scale.
+
+        ``72.5[K]`` is 72.5 K whatever the scale: it becomes ``72.5 - TABS``.
+        """
+        offset = self._temperature_offset
+        expr = _TABS_RE.sub(f"({offset!r})", expr)
+        if _DESIGNATED_RE.search(expr) is None:
+            return expr
+        if self._scale_reset:
+            msg = (
+                f"{expr!r}: a temperature with a unit needs the default TABS and STEFAN, "
+                "and $CONSTANTS sets one of them"
+            )
+            raise EsatanParseError(msg)
+        out: list[str] = []
+        end = 0
+        for match in _DESIGNATED_RE.finditer(expr):
+            unit = match.group(2).upper()
+            if unit not in ("C", "K"):
+                msg = f"{match.group(0)!r}: only temperatures in C or K are supported"
+                raise EsatanParseError(msg)
+            start = match.start()
+            value = float(match.group(1))
+            before = expr[end:start]
+            lead = expr[:start].rstrip()
+            if lead[-1:] in ("-", "+"):
+                ahead = lead[:-1].rstrip()
+                if not ahead or ahead[-1] in _UNARY_CONTEXT:
+                    # The sign belongs to the literal: -270[C].
+                    value = -value if lead[-1] == "-" else value
+                    before = before.rstrip()[:-1]
+            kelvin = value + _KELVIN_OFFSET if unit == "C" else value
+            out.append(f"{before}({kelvin - offset!r})")
+            end = match.end()
+        out.append(expr[end:])
+        return "".join(out)
+
+    def _deck_temperatures(self, expr: str) -> str:
+        """``Tn`` -> ``(Tn - TABS)``: the model's ``Tn`` is in kelvin, the deck's is not.
+
+        A user constant of the same name is left alone.
+        """
+        offset = self._temperature_offset
+        if offset == 0.0:
+            return expr
+        params = self._tmm.parameters
+
+        def deck(match: re.Match[str]) -> str:
+            name = match.group(0)
+            if params.contains(name):
+                return name
+            return f"({name} - {offset!r})"
+
+        return _NODE_T_REF_RE.sub(deck, expr)
 
     # -------------------------------------------------------- block parsers
 
@@ -577,7 +743,7 @@ class ESATANReader:
                         continue
                     params.add_parameter(name, string)
                     continue
-                value = self._safe_constant_value(name, expr)
+                value = self._safe_constant_value(name, self._deck_expression(expr))
                 if value is None:
                     continue
                 if kind == "INTEGER":
@@ -665,6 +831,14 @@ class ESATANReader:
 
         for definition in _split_top_level(text, ";"):
             self._parse_one_node(definition)
+        if self._kelvin_expressions:
+            nodes = self._kelvin_expressions
+            shown = ", ".join(map(str, nodes[:5])) + (", ..." if len(nodes) > 5 else "")
+            log.warning(
+                f"$NODES: TEMP = K applies to literal temperatures; the T of {len(nodes)} "
+                f"node(s) ({shown}) is an expression, read in the deck's scale"
+            )
+            self._kelvin_expressions = []
 
     def parse_conductors(
         self,
@@ -853,17 +1027,30 @@ class ESATANReader:
         directly.  Anything referencing a symbol is recorded as a pending
         formula (attached once the network is fully built) and ``None`` is
         returned so the attribute keeps its default until the formula is
-        applied.
+        applied.  A temperature is returned in kelvin, and its formula adds
+        the offset of the deck's scale.
         """
         clean = sanitise_d_notation(expr).strip().rstrip(";").strip()
+        offset = 0.0
+        if attr_name == "T":
+            if self._nodes_in_kelvin:
+                try:
+                    return esatan_float(clean)
+                except ValueError:
+                    if _LITERAL_RE.search(_DESIGNATED_RE.sub("", clean)):
+                        self._kelvin_expressions.append(node_num)
+            offset = self._temperature_offset
+        clean = self._deck_expression(clean)
         try:
-            return esatan_float(clean)
+            return esatan_float(clean) + offset
         except ValueError:
             pass
         try:
-            return safe_arithmetic(clean)
+            return safe_arithmetic(clean) + offset
         except SafeEvalError:
             pass
+        if offset != 0.0:
+            clean = f"({clean}) + {offset!r}"
         if attr_name in FORMULA_ENTITY_ATTRS:
             self._pending_formulas.append(_PendingFormula(clean, attr_name, node_num))
         else:
@@ -916,7 +1103,7 @@ class ESATANReader:
             return
 
         # Fast path: pure number or constant arithmetic -> set value directly.
-        clean_expr = sanitise_d_notation(expr).rstrip(";").strip()
+        clean_expr = self._deck_expression(sanitise_d_notation(expr).rstrip(";").strip())
         try:
             value: float | None = esatan_float(clean_expr)
         except ValueError:
@@ -1021,7 +1208,7 @@ class ESATANReader:
                 continue
             try:
                 formula = formulas.create_formula(
-                    entity, self._inline_node_attributes(pending.expr)
+                    entity, self._deck_temperatures(self._inline_node_attributes(pending.expr))
                 )
             except (ValueError, RuntimeError) as exc:
                 log.warning(
@@ -1115,6 +1302,55 @@ def _character_literal(expr: str) -> str | None:
     if len(expr) >= 2 and expr[0] == expr[-1] == "'":
         return expr[1:-1].replace("''", "'")
     return None
+
+
+def _checked_temperature_units(units: object) -> TemperatureUnits:
+    """``units`` if it is a valid ``temperature_units``; raises ``ValueError`` otherwise."""
+    if units == "auto":
+        return "auto"
+    if units == "C":
+        return "C"
+    if units == "K":
+        return "K"
+    if isinstance(units, int | float) and not isinstance(units, bool) and math.isfinite(units):
+        return float(units)
+    msg = f'temperature_units must be "auto", "C", "K" or a finite offset to kelvin, not {units!r}'
+    raise ValueError(msg)
+
+
+def _settings(
+    name: str, constants: str, operations: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Each place where the deck sets the control constant ``name``: ``(block, expression)``.
+
+    A setting is a definition in ``$CONSTANTS`` or an assignment in an
+    operations block; ``200.0 + TABS`` reads it and does not count.
+    """
+    found = [
+        ("$CONSTANTS", match.group(3).strip())
+        for match in _CONSTANT_DEF_RE.finditer(constants)
+        if match.group(2).upper() == name
+    ]
+    assignment = re.compile(rf"(?<![\w.]){name}\s*=(?!=)\s*([^;]+)", re.IGNORECASE)
+    for block, text in operations:
+        for line in code_lines(text):
+            found.extend(
+                (block, match.group(1).strip())
+                for match in assignment.finditer(_without_strings(line))
+            )
+    return found
+
+
+def _number(expr: str) -> float | None:
+    """The value of a constant expression, or ``None``."""
+    try:
+        return esatan_float(expr)
+    except ValueError:
+        pass
+    try:
+        return safe_arithmetic(expr)
+    except SafeEvalError:
+        return None
 
 
 def _apply_substitutions(text: str, subs: dict[str, str]) -> str:

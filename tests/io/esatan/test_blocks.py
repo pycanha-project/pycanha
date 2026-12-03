@@ -8,7 +8,7 @@ can exercise the parsers without depending on pycanha's wrappers.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -18,6 +18,8 @@ from pycanha.io.esatan_reader import ESATANReader, _split_top_level
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pycanha.io.esatan_reader import TemperatureUnits
 
 
 def _messages(level: pc.LogLevel) -> list[str]:
@@ -147,9 +149,10 @@ class TestParseArrays:
 
 class TestParseNodes:
     def test_diffusive_with_attrs(self, reader: ESATANReader) -> None:
+        # The deck's temperatures are in Celsius by default; the model's in kelvin.
         reader.parse_nodes("D1 = 'a', T = 300.0, C = 100.0;\n")
         node = reader._tmm.nodes.get_node_from_node_num(1)
-        assert pytest.approx(300.0) == node.T
+        assert pytest.approx(573.15) == node.T
         assert pytest.approx(100.0) == node.C
         assert node.type == pc.NodeType.DIFFUSIVE
 
@@ -166,7 +169,7 @@ class TestParseNodes:
     def test_d_notation_attribute(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D2 = 'b', T = 0.D+00, C = 9.76D-06;\n")
         node = reader._tmm.nodes.get_node_from_node_num(2)
-        assert node.T == 0.0
+        assert pytest.approx(273.15) == node.T
         assert pytest.approx(9.76e-06) == node.C
 
     def test_with_locals(self, reader: ESATANReader) -> None:
@@ -203,7 +206,7 @@ class TestParseNodes:
         # ESATAN's order: T, C, QA, QE, QI, QS, QR, A, ALP, EPS, ...
         reader.parse_nodes("D4, 15.0, 3.0;\nD5 = 'p', 20.0, 2.0, 0.0, 0.0, 7.5, 0.0, 0.0, 0.25;\n")
         node4 = reader._tmm.nodes.get_node_from_node_num(4)
-        assert pytest.approx(15.0) == node4.T
+        assert pytest.approx(288.15) == node4.T
         assert pytest.approx(3.0) == node4.C
         node5 = reader._tmm.nodes.get_node_from_node_num(5)
         assert pytest.approx(7.5) == node5.qi
@@ -212,7 +215,7 @@ class TestParseNodes:
     def test_entities_by_position_then_by_name(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D6 = 'p', 10.0, 4.0, EPS = 0.8, A = 0.5;\n")
         node = reader._tmm.nodes.get_node_from_node_num(6)
-        assert pytest.approx(10.0) == node.T
+        assert pytest.approx(283.15) == node.T
         assert pytest.approx(4.0) == node.C
         assert pytest.approx(0.8) == node.eps
         assert pytest.approx(0.5) == node.a
@@ -503,3 +506,221 @@ class TestModelHeader:
         pc.log.clear_records()
         reader.parse_analysis_file(deck)
         assert "$MODEL MAIN: options 'ACDFILE' are not applied" in _messages(pc.LogLevel.WARN)
+
+
+# ------------------------------------------------------ temperature scale
+
+
+def _read_deck(
+    reader: ESATANReader,
+    tmp_path: Path,
+    body: str,
+    header: str = "$MODEL MAIN",
+    temperature_units: object = "auto",
+) -> ESATANReader:
+    deck = tmp_path / "units.d"
+    deck.write_text(f"{header}\n{body}$ENDMODEL MAIN\n")
+    pc.log.clear_records()
+    # Invalid values are passed on purpose, to be refused.
+    units = cast("TemperatureUnits", temperature_units)
+    reader.parse_analysis_file(deck, temperature_units=units)
+    return reader
+
+
+def _t(reader: ESATANReader, node: int) -> float:
+    return float(reader._tmm.nodes.get_T(node))
+
+
+class TestTemperatureScale:
+    _NODES = "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\n"
+    _K_DECK = "$EXECUTION\n      TABS = 0.0\n      CALL SOLVFM\n"
+
+    def test_default_scale_is_celsius(self, reader: ESATANReader, tmp_path: Path) -> None:
+        _read_deck(reader, tmp_path, self._NODES)
+        assert _t(reader, 1) == pytest.approx(293.15)
+        assert any("TABS = 273.15" in m for m in _messages(pc.LogLevel.INFO))
+
+    @pytest.mark.parametrize(
+        "setting",
+        ["$EXECUTION\n      TABS = 0.0\n", "$CONSTANTS\n$CONTROL\n  TABS = 0.0;\n"],
+        ids=["execution", "constants"],
+    )
+    def test_auto_takes_the_tabs_of_the_deck(
+        self, reader: ESATANReader, tmp_path: Path, setting: str
+    ) -> None:
+        _read_deck(reader, tmp_path, self._NODES + setting)
+        assert _t(reader, 1) == pytest.approx(20.0)
+
+    def test_a_read_or_a_comment_is_not_a_setting(
+        self, reader: ESATANReader, tmp_path: Path
+    ) -> None:
+        body = (
+            "$EXECUTION\nC     TABS = 0.0\n      X = 200.0 + TABS  # TABS = 0.0\n"
+            "      IF (TABS .EQ. 0.0) CALL SOLVFM\n      Y = 'TABS = 0.0'\n"
+        )
+        _read_deck(reader, tmp_path, self._NODES + body)
+        assert _t(reader, 1) == pytest.approx(293.15)
+
+    def test_auto_refuses_tabs_set_twice(self, reader: ESATANReader, tmp_path: Path) -> None:
+        body = (
+            "$EXECUTION\n      IF (ACASE .EQ. 1) THEN\n       TABS = 0.0\n      ENDIF\n"
+            "      IF (ACASE .EQ. 2) THEN\n       TABS = 0.0\n      ENDIF\n"
+        )
+        with pytest.raises(EsatanParseError, match="TABS is set 2 times"):
+            _read_deck(reader, tmp_path, self._NODES + body)
+
+    def test_auto_refuses_a_tabs_that_is_not_a_number(
+        self, reader: ESATANReader, tmp_path: Path
+    ) -> None:
+        with pytest.raises(EsatanParseError, match="TABS = OFFSET in \\$EXECUTION is not a number"):
+            _read_deck(reader, tmp_path, self._NODES + "$EXECUTION\n      TABS = OFFSET\n")
+
+    @pytest.mark.parametrize(
+        ("units", "expected"), [("C", 293.15), ("K", 20.0), (100.0, 120.0), (0, 20.0)]
+    )
+    def test_explicit_scale(
+        self, reader: ESATANReader, tmp_path: Path, units: object, expected: float
+    ) -> None:
+        _read_deck(reader, tmp_path, self._NODES, temperature_units=units)
+        assert _t(reader, 1) == pytest.approx(expected)
+        assert not _messages(pc.LogLevel.WARN)
+
+    def test_explicit_scale_wins_over_the_deck(self, reader: ESATANReader, tmp_path: Path) -> None:
+        _read_deck(reader, tmp_path, self._NODES + self._K_DECK, temperature_units="C")
+        assert _t(reader, 1) == pytest.approx(293.15)
+        assert any(
+            "TABS = 0.0 in $EXECUTION is not applied" in m for m in _messages(pc.LogLevel.WARN)
+        )
+
+    def test_explicit_scale_reads_tabs_set_twice(
+        self, reader: ESATANReader, tmp_path: Path
+    ) -> None:
+        body = "$EXECUTION\n      TABS = 0.0\n      TABS = 0.0\n"
+        _read_deck(reader, tmp_path, self._NODES + body, temperature_units="K")
+        assert _t(reader, 1) == pytest.approx(20.0)
+        assert not [m for m in _messages(pc.LogLevel.WARN) if "TABS" in m]
+
+    @pytest.mark.parametrize("units", ["F", "c", "kelvin", True, float("nan"), None])
+    def test_invalid_option(self, reader: ESATANReader, tmp_path: Path, units: object) -> None:
+        with pytest.raises(ValueError, match="temperature_units must be"):
+            _read_deck(reader, tmp_path, self._NODES, temperature_units=units)
+
+    def test_tabs_in_expressions(self, reader: ESATANReader, tmp_path: Path) -> None:
+        # 200.0 - TABS is 200 K in a deck of any scale.
+        body = (
+            "$CONSTANTS\n  TK = 250.0 - TABS;\n"
+            "$NODES\nD1 = 'a', T = 200.0 - TABS;\nD2 = 'b', T = TK;\n"
+            "$CONDUCTORS\nGL(1,2) = 0.001 * TABS;\n"
+        )
+        _read_deck(reader, tmp_path, body)
+        assert _t(reader, 1) == pytest.approx(200.0)
+        assert _t(reader, 2) == pytest.approx(250.0)
+        couplings = reader._tmm.conductive_couplings
+        assert couplings.get_coupling_value(1, 2) == pytest.approx(0.27315)
+
+    def test_temperatures_in_formulas(self, reader: ESATANReader, tmp_path: Path) -> None:
+        # The deck reads T1 = 20, so GL = 0.2 and T3 = 25 in its scale.
+        body = (
+            "$CONSTANTS\n  TSINK = -270.0;\n"
+            "$NODES\nD1 = 'a', T = 20.0;\nB2 = 'b', T = TSINK;\nD3 = 'c', T = T1 + 5.0;\n"
+            "$CONDUCTORS\nGL(1,3) = 0.01 * T1;\n"
+        )
+        _read_deck(reader, tmp_path, body)
+        assert _t(reader, 2) == pytest.approx(3.15)
+        assert _t(reader, 3) == pytest.approx(298.15)
+        couplings = reader._tmm.conductive_couplings
+        assert couplings.get_coupling_value(1, 3) == pytest.approx(0.2)
+
+    def test_temperatures_in_formulas_of_a_kelvin_deck(
+        self, reader: ESATANReader, tmp_path: Path
+    ) -> None:
+        body = (
+            "$NODES\nD1 = 'a', T = 20.0;\nD3 = 'c', T = T1 + 5.0;\n"
+            "$CONDUCTORS\nGL(1,3) = 0.01 * T1;\n"
+        )
+        _read_deck(reader, tmp_path, body + self._K_DECK)
+        assert _t(reader, 3) == pytest.approx(25.0)
+        couplings = reader._tmm.conductive_couplings
+        assert couplings.get_coupling_value(1, 3) == pytest.approx(0.2)
+
+    @pytest.mark.parametrize(
+        ("deck", "expected"),
+        [
+            ("", [72.5, 3.15, 293.15]),
+            ("$EXECUTION\n      TABS = 0.0\n", [72.5, 3.15, 293.15]),
+        ],
+        ids=["celsius deck", "kelvin deck"],
+    )
+    def test_literals_with_a_unit(
+        self, reader: ESATANReader, tmp_path: Path, deck: str, expected: list[float]
+    ) -> None:
+        body = "$NODES\nD1 = 'a', T = 72.5[K];\nD2 = 'b', T = -270.0 [C];\nD3 = 'c', T = 20[c];\n"
+        _read_deck(reader, tmp_path, body + deck)
+        assert [_t(reader, n) for n in (1, 2, 3)] == pytest.approx(expected)
+
+    def test_a_unit_in_an_expression_keeps_a_binary_minus(
+        self, reader: ESATANReader, tmp_path: Path
+    ) -> None:
+        # Each literal is converted on its own: 26.85 - (-253.15) = 280 in the
+        # deck's Celsius, so 553.15 K.
+        body = "$NODES\nD1 = 'a', T = 300.0[K] - 20.0[K];\nD2 = 'b', T = 2.0*-20.0[C];\n"
+        _read_deck(reader, tmp_path, body)
+        assert _t(reader, 1) == pytest.approx(553.15)
+        assert _t(reader, 2) == pytest.approx(233.15)
+
+    @pytest.mark.parametrize("unit", ["F", "R"])
+    def test_fahrenheit_and_rankine_are_refused(
+        self, reader: ESATANReader, tmp_path: Path, unit: str
+    ) -> None:
+        with pytest.raises(EsatanParseError, match="only temperatures in C or K"):
+            _read_deck(reader, tmp_path, f"$NODES\nD1 = 'a', T = 100.0[{unit}];\n")
+
+    @pytest.mark.parametrize("constant", ["TABS = 0.0", "STEFAN = 5.67E-8"])
+    def test_a_unit_needs_the_default_scale(
+        self, reader: ESATANReader, tmp_path: Path, constant: str
+    ) -> None:
+        body = f"$CONSTANTS\n$CONTROL\n  {constant};\n$NODES\nD1 = 'a', T = 72.5[K];\n"
+        with pytest.raises(EsatanParseError, match="needs the default TABS and STEFAN"):
+            _read_deck(reader, tmp_path, body)
+
+    def test_model_temperatures_in_kelvin(self, reader: ESATANReader, tmp_path: Path) -> None:
+        # TEMP = K covers the literal temperatures of $NODES, not $CONSTANTS.
+        body = (
+            "$CONSTANTS\n  TSINK = -270.0;\n"
+            "$NODES\nD1 = 'a', T = 300.0;\nB2 = 'b', T = TSINK;\nD3 = 'c', T = 10.0 + TSINK;\n"
+            "D4 = 'd', T = 20.0[C];\n"
+        )
+        _read_deck(reader, tmp_path, body, header="$MODEL MAIN, TEMP = K, ACDFILE")
+        assert [_t(reader, n) for n in (1, 2, 3, 4)] == pytest.approx([300.0, 3.15, 13.15, 293.15])
+        warnings = _messages(pc.LogLevel.WARN)
+        assert "$MODEL MAIN: options 'ACDFILE' are not applied" in warnings
+        assert any("the T of 1 node(s) (3) is an expression" in m for m in warnings)
+
+    def test_model_temperatures_in_celsius(self, reader: ESATANReader, tmp_path: Path) -> None:
+        _read_deck(reader, tmp_path, self._NODES, header="$MODEL MAIN, TEMP = C")
+        assert _t(reader, 1) == pytest.approx(293.15)
+        assert not _messages(pc.LogLevel.WARN)
+
+    @pytest.mark.parametrize("unit", ["F", "R"])
+    def test_model_temperatures_in_fahrenheit_or_rankine_are_refused(
+        self, reader: ESATANReader, tmp_path: Path, unit: str
+    ) -> None:
+        with pytest.raises(EsatanParseError, match=f"TEMP = {unit} is not supported"):
+            _read_deck(reader, tmp_path, self._NODES, header=f"$MODEL MAIN, TEMP = {unit}")
+
+    def test_model_temperatures_in_kelvin_need_the_default_scale(
+        self, reader: ESATANReader, tmp_path: Path
+    ) -> None:
+        body = self._NODES + "$CONSTANTS\n$CONTROL\n  TABS = 0.0;\n"
+        with pytest.raises(EsatanParseError, match="TEMP = K needs the default TABS"):
+            _read_deck(reader, tmp_path, body, header="$MODEL MAIN, TEMP = K")
+
+    @pytest.mark.parametrize(
+        ("value", "warned"), [("5.6686E-8", True), ("5.670374419184429E-8", False)]
+    )
+    def test_stefan_of_the_deck(
+        self, reader: ESATANReader, tmp_path: Path, value: str, warned: bool
+    ) -> None:
+        _read_deck(reader, tmp_path, self._NODES + f"$EXECUTION\n      STEFAN = {value}\n")
+        stefan = [m for m in _messages(pc.LogLevel.WARN) if "STEFAN" in m]
+        assert bool(stefan) is warned
