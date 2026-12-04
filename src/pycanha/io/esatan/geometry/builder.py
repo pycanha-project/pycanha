@@ -111,6 +111,58 @@ _BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2, "cond1": 2}
 #: The conductivities of an orthotropic bulk that have no place in the triple.
 _DROPPED_BULK_FIELDS = frozenset({"cond2", "cond3"})
 
+#: Side attributes the model has no place for, by argument prefix, and their codes.
+_SIDE_ATTRIBUTES = (
+    ("label", "ERG_DROPPED_LABEL"),
+    ("criticality", "ERG_DROPPED_CRITICALITY"),
+    ("model", "ERG_DROPPED_SUBMODEL"),
+)
+
+#: The arguments of a ``faces = {...}`` selection that set node numbers; the
+#: others have no per-face place in a mesh.
+_FACE_NUMBER_ARGUMENTS = frozenset({"geometry", "faces", "nbase", "ndelta", "error_code"})
+
+
+@dataclasses.dataclass
+class _FaceNumbers:
+    """Node numbers that ``faces = {...}`` selections gave one item.
+
+    ``base`` is each side's numbering before the first selection (None for a
+    cell with no number); ``given`` the numbers set since, by (side, cell).
+    """
+
+    base: dict[int, list[int | None]]
+    given: dict[tuple[int, int], int] = dataclasses.field(default_factory=dict)
+    statements: list[FaceAttributes] = dataclasses.field(default_factory=list)
+    #: The sides whose numbers no start and increment reproduce.
+    irregular: set[int] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass
+class _PropertyTables:
+    """The ``DEFINE_PROPERTY`` tables read, and the bulk values taken from them."""
+
+    #: Every table, by name.
+    by_name: dict[str, _Property] = dataclasses.field(default_factory=dict)
+    #: "bulk.FIELD = table (value)" for every bulk value taken from one.
+    frozen: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class _SideRecords:
+    """What the side attributes leave for the reports at the end of a read."""
+
+    #: Attributes with nowhere to go, by (code, file): the first line and
+    #: every "'name' surface n = value", reported once per file.
+    dropped: dict[tuple[str, str | None], tuple[int, list[str]]] = dataclasses.field(
+        default_factory=dict
+    )
+    #: The sub-model each side of an item names, by item name and side.
+    submodels: dict[str, dict[int, str]] = dataclasses.field(default_factory=dict)
+    #: Node numbers set by ``faces = {...}`` selections, by item.
+    face_numbers: dict[str, _FaceNumbers] = dataclasses.field(default_factory=dict)
+
+
 #: 0 °C in each temperature scale a property table may use.
 _ZERO_CELSIUS = {"C": 0.0, "K": 273.15}
 
@@ -252,13 +304,11 @@ class _Builder:
         self.prop_env = None if selected == _DEFAULT_ENVIRONMENT else selected
         #: The temperature scale of the property tables, "C" or "K".
         self.temperature_units = temperature_units
-        #: Every DEFINE_PROPERTY read, by name.
-        self.properties: dict[str, _Property] = {}
-        #: Bulk values taken from a property table, as reported.
-        self._frozen: list[str] = []
+        self.properties = _PropertyTables()
         #: Variables read by anything but another variable's value since they
         #: were last set: redefining one of these changes what was built.
         self._used_variables: set[str] = set()
+        self._sides = _SideRecords()
         self.geometries: dict[str, GeometryItem | GeometryGroup | GeometryGroupCutted] = {}
         self.bulks: dict[str, pcc.gmm.BulkMaterial | None] = {}
         #: Every bulk's ``[density, specific heat, conductivity]`` as last set,
@@ -362,6 +412,9 @@ class _Builder:
                 f"unnumbered: {', '.join(self._unnumbered[:5])}"
                 + (" ..." if len(self._unnumbered) > 5 else ""),
             )
+        self._report_face_numbers()
+        self._report_side_attributes()
+        self._report_submodel_clashes()
         self._report_environments()
         self._report_frozen()
         self.deferred.apply(self.diagnostics)
@@ -369,19 +422,19 @@ class _Builder:
 
     def _report_frozen(self) -> None:
         """Say which bulk values came from a property table, and check the tables' scale."""
-        if not self._frozen:
+        if not self.properties.frozen:
             return
         zero = _ZERO_CELSIUS[self.temperature_units]
         self.diagnostics.warning(
             "ERG_PROPERTY_FROZEN",
-            f"{len(self._frozen)} bulk value(s) are the value of a property table at 0 °C "
-            f"(x = {zero:g} in its {self.temperature_units} scale); the temperature "
-            f"dependence is not kept: {', '.join(self._frozen[:5])}"
-            + (" ..." if len(self._frozen) > 5 else ""),
+            f"{len(self.properties.frozen)} bulk value(s) are the value of a property table "
+            f"at 0 °C (x = {zero:g} in its {self.temperature_units} scale); the temperature "
+            f"dependence is not kept: {', '.join(self.properties.frozen[:5])}"
+            + (" ..." if len(self.properties.frozen) > 5 else ""),
         )
         tables = {
             name: table
-            for name, table in self.properties.items()
+            for name, table in self.properties.by_name.items()
             if table.dependence.upper() == "TEMPERATURE" and table.rows
         }
         below_zero = sorted(name for name, table in tables.items() if table.rows[0][0] < 0.0)
@@ -1404,7 +1457,7 @@ class _Builder:
         rows: tuple[tuple[float, float], ...] = ()
         if numbers and len(numbers) % 2 == 0:
             rows = tuple(zip(numbers[0::2], numbers[1::2], strict=True))
-        self.properties[name] = _Property(
+        self.properties.by_name[name] = _Property(
             dependence=args.text("dependence", ""),
             interpolation=args.text("interpolation", "linear"),
             rows=rows,
@@ -1420,9 +1473,9 @@ class _Builder:
         if not isinstance(expr, ast.Ref) or len(expr.path) != 1:
             return expr
         prop = expr.name
-        if prop not in self.properties and self.declared.get(prop) != "PROPERTY":
+        if prop not in self.properties.by_name and self.declared.get(prop) != "PROPERTY":
             return expr
-        table = self.properties.get(prop)
+        table = self.properties.by_name.get(prop)
         if field == "DENSITY":
             problem: str | None = "for a density, which the source format refuses"
         elif table is None:
@@ -1439,7 +1492,7 @@ class _Builder:
         zero = _ZERO_CELSIUS[self.temperature_units]
         value = table.at(zero)
         outside = "" if table.covers(zero) else ", end of the table"
-        self._frozen.append(f"{bulk}.{field} = {prop} ({value:g}{outside})")
+        self.properties.frozen.append(f"{bulk}.{field} = {prop} ({value:g}{outside})")
         return ast.Num(value, line=expr.line, end_line=expr.end_line, source=expr.source)
 
     def _symbol_argument(self, call: ast.Call, name: str) -> str | None:
@@ -1688,7 +1741,11 @@ class _Builder:
         self._apply_activity(mesh, args, sides, line)
         self._apply_materials(mesh, call, args, sides, line)
         self._apply_thickness(mesh, args, sides, line)
-        self._apply_nodes(name, mesh, args, sides, line)
+        self._apply_nodes(name, mesh, args, sides, line, directions)
+        for side in sides:
+            submodel = args.raw(f"model{side}")
+            if isinstance(submodel, str) and submodel:
+                self._sides.submodels.setdefault(item.name, {})[side] = submodel
         self._report_dropped(name, args, sides, line)
         self._defer_attributes(name, call, args, sides, line)
 
@@ -1885,7 +1942,13 @@ class _Builder:
             mesh.side2_thick = second
 
     def _apply_nodes(
-        self, name: str, mesh: pcc.gmm.ThermalMesh, args: Arguments, sides: Sequence[int], line: int
+        self,
+        name: str,
+        mesh: pcc.gmm.ThermalMesh,
+        args: Arguments,
+        sides: Sequence[int],
+        line: int,
+        directions: tuple[int, int] = (1, 2),
     ) -> None:
         """Map ``nbase`` / ``ndelta`` onto the per-side start and step.
 
@@ -1906,31 +1969,52 @@ class _Builder:
                 setattr(mesh, f"node{side}_start", -1)
                 continue
             setattr(mesh, f"node{side}_start", base)
-            setattr(mesh, f"node{side}_step", self._node_step(name, args, side, line))
+            cells = (max(len(mesh.dir1_mesh) - 1, 1), max(len(mesh.dir2_mesh) - 1, 1))
+            setattr(
+                mesh,
+                f"node{side}_step",
+                self._node_step(name, args, side, line, cells, directions),
+            )
 
-    def _node_step(self, name: str, args: Arguments, side: int, line: int) -> int:
+    def _node_step(
+        self,
+        name: str,
+        args: Arguments,
+        side: int,
+        line: int,
+        cells: tuple[int, int],
+        directions: tuple[int, int],
+    ) -> int:
         """The node-number increment, reconciling the per-direction forms.
 
-        ESATAN can give a different increment per parametric direction;
-        pycanha's step is a single scalar, so two different values cannot be
-        represented and the pair is reported and reduced to the first.
+        The source numbers face (i, j) ``nbase + i * d1 + j * d2``, with ``d1``
+        the side's single increment (1 by default) and ``d2`` ``d1 * n1`` when
+        not given (n1, n2 the face counts along each direction).  pycanha
+        numbers face ``k = i + j * n1`` as ``start + k * step``, so one step is
+        exact when ``d2`` is ``d1 * n1``, when there is a single row (n2 = 1,
+        step ``d1``) or a single column (n1 = 1, step ``d2``).  Only a pair no
+        single step reproduces is reported.
         """
-        per_direction = [
-            args.integer(f"ndelta{side}_{direction}", 0)
-            for direction in (1, 2)
-            if f"ndelta{side}_{direction}" in args
-        ]
-        if not per_direction:
-            key = f"ndelta{side}" if f"ndelta{side}" in args else "ndelta"
-            return args.integer(key, 1)
-        if len(set(per_direction)) > 1:
-            self.diagnostics.warning(
-                "ERG_PER_DIRECTION_NDELTA",
-                f"'{name}' surface {side} has different node increments per direction "
-                f"({per_direction}); only a single increment is representable, using the first",
-                line=line,
-            )
-        return per_direction[0]
+        keys = [f"ndelta{side}_{abs(direction)}" for direction in directions]
+        single_key = f"ndelta{side}" if f"ndelta{side}" in args else "ndelta"
+        single = args.integer(single_key, 1)
+        if not any(key in args for key in keys):
+            return single
+        n1, n2 = cells
+        first = args.integer(keys[0], single)
+        second = args.integer(keys[1], first * n1)
+        if n2 == 1 or second == first * n1:
+            return first
+        if n1 == 1:
+            return second
+        self.diagnostics.warning(
+            "ERG_PER_DIRECTION_NDELTA",
+            f"'{name}' surface {side} has node increments {first} along direction 1 and "
+            f"{second} along direction 2 on a {n1} x {n2} mesh; no single increment gives "
+            f"those numbers, so {first} is used and faces past the first row are misnumbered",
+            line=line,
+        )
+        return first
 
     def _report_dropped(self, name: str, args: Arguments, sides: Sequence[int], line: int) -> None:
         """Emit one diagnostic per attribute that has nowhere to go."""
@@ -1942,20 +2026,39 @@ class _Builder:
                 line=line,
             )
         self._report_through_thickness(name, args, line)
-        for prefix, code, what in (
-            ("label", "ERG_DROPPED_LABEL", "node label"),
-            ("criticality", "ERG_DROPPED_CRITICALITY", "radiative criticality"),
-            ("model", "ERG_DROPPED_SUBMODEL", "sub-model name"),
-            ("insulation", "ERG_DROPPED_INSULATION", "insulation layer"),
-        ):
+        # Labels, criticalities and sub-models are on nearly every surface of
+        # a large model; they are reported once per file with a count.
+        source = self.diagnostics.current_source
+        for prefix, code in _SIDE_ATTRIBUTES:
             for side in sides:
-                if f"{prefix}{side}" in args:
-                    self.diagnostics.warning(
-                        code,
-                        f"'{name}' surface {side}: {what} "
-                        f"({args.raw(f'{prefix}{side}')!r}) is dropped",
-                        line=line,
-                    )
+                # An empty one (model1 = "", the top model) loses nothing.
+                if args.raw(f"{prefix}{side}") not in (None, ""):
+                    entries = self._sides.dropped.setdefault((code, source), (line, []))[1]
+                    entries.append(f"'{name}' surface {side} = {args.raw(f'{prefix}{side}')!r}")
+        for side in sides:
+            if f"insulation{side}" in args:
+                self.diagnostics.warning(
+                    "ERG_DROPPED_INSULATION",
+                    f"'{name}' surface {side}: insulation layer "
+                    f"({args.raw(f'insulation{side}')!r}) is dropped",
+                    line=line,
+                )
+
+    def _report_side_attributes(self) -> None:
+        """One warning per file and kind of dropped side attribute, with a count."""
+        what = {
+            "ERG_DROPPED_LABEL": "node label",
+            "ERG_DROPPED_CRITICALITY": "radiative criticality",
+            "ERG_DROPPED_SUBMODEL": "sub-model name",
+        }
+        for (code, source), (line, entries) in self._sides.dropped.items():
+            self.diagnostics.warning(
+                code,
+                f"{len(entries)} surface(s) in this file drop their {what[code]}: "
+                f"{', '.join(entries[:3])}" + (" ..." if len(entries) > 3 else ""),
+                line=line,
+                source=source,
+            )
 
     def _report_through_thickness(self, name: str, args: Arguments, line: int) -> None:
         """``through_cond`` other than BULK: the model still links the sides through the bulk.
@@ -2500,6 +2603,8 @@ class _Builder:
         sides = self._selected_sides(call)
         if call.name.upper() == "DEFINE_GEOMETRY_ATTRIBUTES":
             selection = [key for key in ("faces", "solid_surfaces", "volumes") if key in call.args]
+            if selection and selection[0] == "faces" and self._number_faces(expr.name, call):
+                return
             if selection:
                 # Per-face and per-solid selections have no counterpart on a
                 # mesh, which holds one value per side; applying them to the
@@ -2523,6 +2628,115 @@ class _Builder:
                 return
             call = _per_side(call, sides)
         self._override_objects([self.geometries[expr.name]], call, sides, call.line)
+
+    def _number_faces(self, name: str, call: ast.Call) -> bool:
+        """``faces = {...}, nbase = n`` on one cell: number it, if the side still runs in step.
+
+        Faces ``2k - 1`` and ``2k`` are the two sides of a primitive's k-th
+        cell, cells running direction 1 fastest.  The model numbers a side by a
+        start and an increment, so the number is applied while the side, with
+        it, still forms one; a side that does not is reported at the end of the
+        read.  Returns False -- the selection stays unapplied and is reported as
+        before -- for anything but node numbers on the faces of one cell of a
+        single primitive.
+        """
+        item = self.geometries.get(name)
+        faces = call.args.get("faces")
+        if (
+            not isinstance(item, GeometryItem)
+            or "nbase" not in call.args
+            or set(call.args) - _FACE_NUMBER_ARGUMENTS
+            or not isinstance(faces, ast.Array)
+        ):
+            return False
+        mesh = item.thermal_mesh
+        count = mesh.num_face_pairs
+        numbers = [int(face.value) for face in faces.items if isinstance(face, ast.Num)]
+        if (
+            not numbers
+            or len(numbers) != len(faces.items)
+            or any(not 1 <= face <= 2 * count for face in numbers)
+            or len({(face - 1) // 2 for face in numbers}) != 1
+        ):
+            return False
+        try:
+            base = self._arguments(call).integer("nbase")
+        except (EvaluationError, TypeError, ValueError):
+            return False
+        record = self._sides.face_numbers.get(name)
+        if record is None:
+            record = _FaceNumbers(base={side: _side_numbers(mesh, side) for side in _BOTH_SIDES})
+            self._sides.face_numbers[name] = record
+        cell = (numbers[0] - 1) // 2
+        touched = sorted({1 + (face - 1) % 2 for face in numbers})
+        for side in touched:
+            record.given[side, cell] = base
+        record.statements.append(
+            FaceAttributes(
+                name=name,
+                function=call.name,
+                arguments=self._record_arguments(call),
+                source=call.source,
+                line=call.line,
+                selection="faces",
+            )
+        )
+        for side in touched:
+            numbering = [
+                record.given.get((side, position), number)
+                for position, number in enumerate(record.base[side])
+            ]
+            fitted = _start_and_step(numbering)
+            if fitted is None:
+                record.irregular.add(side)
+                continue
+            record.irregular.discard(side)
+            setattr(mesh, f"node{side}_start", fitted[0])
+            setattr(mesh, f"node{side}_step", fitted[1])
+        return True
+
+    def _report_face_numbers(self) -> None:
+        """The items whose ``faces = {...}`` numbers no start and increment reproduce."""
+        for name, record in self._sides.face_numbers.items():
+            if not record.irregular:
+                continue
+            first = record.statements[0]
+            sides = " and ".join(str(side) for side in sorted(record.irregular))
+            self.diagnostics.unsupported(
+                "ERG_ATTRIBUTE_SELECTION",
+                f"'{name}': the node numbers its {len(record.statements)} faces selection(s) "
+                f"give surface {sides} do not run as one start and increment, which is all a "
+                "surface's numbering can be; the surface keeps its last numbering that did",
+                line=first.line,
+                source=first.source,
+            )
+            self.deferred.face_attributes.extend(record.statements)
+
+    def _report_submodel_clashes(self) -> None:
+        """Node numbers that two sub-models use: one node once the names are dropped."""
+        items = {
+            item.name: item for geometry in self.geometries.values() for item in _items_of(geometry)
+        }
+        owners: dict[int, set[str]] = {}
+        for name, sides in self._sides.submodels.items():
+            item = items.get(name)
+            if item is None:
+                continue
+            for side, submodel in sides.items():
+                for number in _side_numbers(item.thermal_mesh, side):
+                    if number is not None:
+                        owners.setdefault(number, set()).add(submodel)
+        shared = sorted(number for number, names in owners.items() if len(names) > 1)
+        if shared:
+            self.diagnostics.error(
+                "ERG_SUBMODEL_NODE_CLASH",
+                f"{len(shared)} node number(s) are used by more than one sub-model; the "
+                "sub-model names are dropped, so each becomes a single node: "
+                + ", ".join(
+                    f"{number} ({', '.join(sorted(owners[number]))})" for number in shared[:5]
+                )
+                + (" ..." if len(shared) > 5 else ""),
+            )
 
     def _selected_sides(self, call: ast.Call) -> Sequence[int]:
         raw = call.args.get("shell_surfaces")
@@ -2672,6 +2886,30 @@ def _numbers(value: object) -> list[float]:
     if not isinstance(value, tuple):
         return []
     return [float(item) for item in value if isinstance(item, int | float)]
+
+
+def _side_numbers(mesh: pcc.gmm.ThermalMesh, side: int) -> list[int | None]:
+    """The node number of every cell of one side, None throughout when it has none."""
+    start = getattr(mesh, f"node{side}_start")
+    if start < 0:
+        return [None] * mesh.num_face_pairs
+    step = getattr(mesh, f"node{side}_step")
+    return [start + position * step for position in range(mesh.num_face_pairs)]
+
+
+def _start_and_step(numbers: Sequence[int | None]) -> tuple[int, int] | None:
+    """The start and increment that give *numbers*, or None if none does.
+
+    The increment may be negative: a surface may number its cells downwards.
+    """
+    if not numbers or any(number is None for number in numbers):
+        return None
+    values = [number for number in numbers if number is not None]
+    start = values[0]
+    step = values[1] - start if len(values) > 1 else 1
+    if any(value != start + position * step for position, value in enumerate(values)):
+        return None
+    return start, step
 
 
 def _flat_numbers(value: object) -> list[float]:

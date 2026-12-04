@@ -1053,7 +1053,10 @@ def test_diagnostics_are_summarised_by_code(tmp_path: Path) -> None:
         'GEOMETRY A;\nA = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, label1 = "one");\n'
         'GEOMETRY B;\nB = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, label1 = "two");',
     )
-    assert diagnostics.counts()["ERG_DROPPED_LABEL"] == 2
+    # One warning per file, counting the surfaces.
+    assert diagnostics.counts()["ERG_DROPPED_LABEL"] == 1
+    (label,) = [d for d in diagnostics.items if d.code == "ERG_DROPPED_LABEL"]
+    assert label.message.startswith("2 surface(s)")
     assert "ERG_DROPPED_LABEL" in diagnostics.summary()
 
 
@@ -1977,3 +1980,118 @@ def test_temperature_units_must_be_c_or_k(tmp_path: Path) -> None:
     units = cast("ErgTemperatureUnits", "F")
     with pytest.raises(ValueError, match="temperature_units"):
         GeometryModel("M").io.read_esatan_erg(path, temperature_units=units)
+
+
+# -- node numbers: per-direction steps, face selections, sub-models ---------
+
+
+def _grid(name: str, n1: int, n2: int, extra: str = "") -> str:
+    return (
+        f"GEOMETRY {name};\n{name} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
+        f"nodes1 = {n1}, nodes2 = {n2}{extra});\n"
+    )
+
+
+def _numbers(model: GeometryModel, name: str, side: int = 1) -> list[int]:
+    mesh = model.get_item(name).thermal_mesh
+    n1, n2 = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
+    return [mesh.node_of(i, j, side) for j in range(n2) for i in range(n1)]
+
+
+def test_per_direction_steps_that_one_step_reproduces_are_kept(tmp_path: Path) -> None:
+    # Face (i, j) is nbase + i * d1 + j * d2; one step is exact when d2 = d1 * n1,
+    # on a single row (d2 unused) or a single column (d1 unused).
+    model, diagnostics = build(
+        tmp_path,
+        _grid("A", 3, 2, ", nbase1 = 100, ndelta1_1 = 2, ndelta1_2 = 6")
+        + _grid("B", 3, 1, ", nbase1 = 200, ndelta1_1 = 5, ndelta1_2 = 99")
+        + _grid("C", 1, 3, ", nbase1 = 300, ndelta1_1 = 7, ndelta1_2 = 4")
+        + _grid("D", 2, 2, ", nbase1 = 400, ndelta1_2 = 2"),
+    )
+    assert _numbers(model, "A") == [100, 102, 104, 106, 108, 110]
+    assert _numbers(model, "B") == [200, 205, 210]
+    assert _numbers(model, "C") == [300, 304, 308]
+    assert _numbers(model, "D") == [400, 401, 402, 403]
+    assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
+
+
+def test_per_direction_steps_no_single_step_gives_are_reported(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _grid("A", 2, 3, ", nbase1 = 1000, ndelta1_1 = 1, ndelta1_2 = 10")
+    )
+    (note,) = [d for d in diagnostics.items if d.code == "ERG_PER_DIRECTION_NDELTA"]
+    assert "2 x 3" in note.message
+    assert _numbers(model, "A")[:2] == [1000, 1001]
+
+
+def _faces(name: str, face: int, base: int) -> str:
+    return f"DEFINE_GEOMETRY_ATTRIBUTES(geometry = {name}, faces = {{{face}}}, nbase = {base});\n"
+
+
+def test_face_selections_number_the_cells_they_name(tmp_path: Path) -> None:
+    # Faces 2k - 1 and 2k are the two sides of cell k.
+    body = _grid("R", 3, 1, ", nbase1 = 9, nbase2 = 9") + "".join(
+        _faces("R", face, 100 + 2 * ((face - 1) // 2)) for face in range(1, 7)
+    )
+    model, diagnostics = build(tmp_path, body)
+    assert _numbers(model, "R", 1) == [100, 102, 104]
+    assert _numbers(model, "R", 2) == [100, 102, 104]
+    assert "ERG_ATTRIBUTE_SELECTION" not in diagnostics.codes()
+
+
+def test_face_selections_may_number_cells_downwards(tmp_path: Path) -> None:
+    body = _grid("R", 3, 1, ", nbase1 = 9, nbase2 = 9") + "".join(
+        _faces("R", face, 104 - 2 * ((face - 1) // 2)) for face in range(1, 7)
+    )
+    model, diagnostics = build(tmp_path, body)
+    assert _numbers(model, "R", 1) == [104, 102, 100]
+    assert _numbers(model, "R", 2) == [104, 102, 100]
+    assert "ERG_ATTRIBUTE_SELECTION" not in diagnostics.codes()
+
+
+def test_face_numbers_that_break_the_step_are_reported(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _grid("R", 3, 1, ", nbase1 = 1, nbase2 = 11") + _faces("R", 3, 50)
+    )
+    (note,) = [d for d in diagnostics.items if d.code == "ERG_ATTRIBUTE_SELECTION"]
+    assert "surface 1" in note.message
+    # Side 1 keeps its own numbering; side 2 was not named.
+    assert _numbers(model, "R", 1) == [1, 2, 3]
+    assert _numbers(model, "R", 2) == [11, 12, 13]
+
+
+def test_face_selections_with_other_attributes_stay_unapplied(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _grid("R", 2, 1, ", nbase1 = 1")
+        + "DEFINE_GEOMETRY_ATTRIBUTES(geometry = R, faces = {1}, nbase = 7, "
+        + 'activity = "Conductive");\n'
+        + "DEFINE_GEOMETRY_ATTRIBUTES(geometry = R, faces = {1, 3}, nbase = 7);",
+    )
+    assert [d.code for d in diagnostics.items].count("ERG_ATTRIBUTE_SELECTION") == 2
+    assert _numbers(model, "R", 1) == [1, 2]
+
+
+def test_two_sub_models_on_one_node_number_is_an_error(tmp_path: Path) -> None:
+    body = _grid("A", 1, 1, ', nbase1 = 1000, model1 = "SA"') + _grid(
+        "B", 1, 1, ', nbase1 = 1000, model1 = "SB"'
+    )
+    _, diagnostics = build(tmp_path, body)
+    (clash,) = [d for d in diagnostics.items if d.code == "ERG_SUBMODEL_NODE_CLASH"]
+    assert clash.severity == "error"
+    assert "1000 (SA, SB)" in clash.message
+    _, diagnostics = build(tmp_path, body.replace('"SB"', '"SA"'))
+    assert "ERG_SUBMODEL_NODE_CLASH" not in diagnostics.codes()
+
+
+def test_dropped_side_attributes_are_counted_once_per_file(tmp_path: Path) -> None:
+    _, diagnostics = build(
+        tmp_path,
+        _grid("A", 1, 1, ', label1 = "a", criticality1 = "HIGH", model1 = ""')
+        + _grid("B", 1, 1, ', label1 = "b", label2 = "c", model1 = ""'),
+    )
+    (label,) = [d for d in diagnostics.items if d.code == "ERG_DROPPED_LABEL"]
+    assert label.message.startswith("3 surface(s)")
+    assert [d.code for d in diagnostics.items].count("ERG_DROPPED_CRITICALITY") == 1
+    # An empty sub-model name is the top model: nothing is lost.
+    assert "ERG_DROPPED_SUBMODEL" not in diagnostics.codes()

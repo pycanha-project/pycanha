@@ -152,7 +152,10 @@ _INVENTORY: Mapping[str, _Entry] = {
         "nodes", "auto-numbering cannot be reconstructed", status="dropped"
     ),
     "ndeltaY_X (per direction)": _Entry(
-        "nodes", "a single scalar step; the first value is used", status="lossy"
+        "nodes",
+        "exact when one step reproduces the pair (d2 = d1 * n1, one row or one column); "
+        "otherwise the first value is used",
+        status="lossy",
     ),
     "face order within a surface": _Entry(
         "nodes", "direction 1 varies fastest, as STEP-TAS does", status="supported"
@@ -177,7 +180,10 @@ _INVENTORY: Mapping[str, _Entry] = {
     "label1 / label2": _Entry("attribute", status="dropped"),
     "criticality1 / criticality2": _Entry("attribute", status="dropped"),
     "model1 / model2 (sub-model)": _Entry(
-        "attribute", "the most valuable loss for correlating results", status="dropped"
+        "attribute",
+        "the most valuable loss for correlating results; two sub-models on one node "
+        "number are an error",
+        status="dropped",
     ),
     "analysis_type Finite Element": _Entry(
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
@@ -236,7 +242,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "DEFINE (substitution)": _Entry("statement", status="unsupported"),
     "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
         "statement",
-        "shell_surfaces selections; faces / solid_surfaces / volumes selections are skipped",
+        "shell_surfaces selections, and node numbers on the faces of one cell while the "
+        "surface still runs in step; other faces, solid_surfaces and volumes selections "
+        "are skipped",
         status="lossy",
     ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),
