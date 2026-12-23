@@ -688,7 +688,10 @@ class SolidFace(NamedTuple):
     suffix: str
     primitive: Primitive
     directions: tuple[int, int]
-    """Which of the source primitive's parametric directions this face's two are."""
+    """Which of the source primitive's parametric directions this face's two are.
+
+    A negative entry means the face runs that direction backwards: same cut
+    positions, measured from the other end."""
 
 
 class BoxSolid(NamedTuple):
@@ -737,19 +740,25 @@ BOXES: dict[str, BoxAxesBuilder] = {
 
 
 def box_faces(axes: BoxAxes) -> list[SolidFace]:
-    """Split a box into its six flat faces.
+    """Split a box into its six flat faces, in ESATAN's face and cell order.
+
+    With u, v, w the edges to point2, point3 and point4, ESATAN numbers the
+    faces w = 1, v = 0, u = 1, v = 1, u = 0, w = 0, one node sequence across
+    all six, each face with its first direction varying fastest.  On the faces
+    v = 1, u = 0 and w = 0 one direction runs backwards (-u, -v, -v), which is
+    what keeps every face's surface 1 outward.
 
     A closed shell has its *inside* as surface 2, so each face is built with its
     edges ordered to put the outward normal on surface 1.
     """
     origin, u, v, w = axes
     return [
-        SolidFace("face1", Rectangle(origin, origin + v, origin + u), (2, 1)),
-        SolidFace("face2", Rectangle(origin + w, origin + w + u, origin + w + v), (1, 2)),
-        SolidFace("face3", Rectangle(origin, origin + u, origin + w), (1, 3)),
-        SolidFace("face4", Rectangle(origin + v, origin + v + w, origin + v + u), (3, 1)),
-        SolidFace("face5", Rectangle(origin, origin + w, origin + v), (3, 2)),
-        SolidFace("face6", Rectangle(origin + u, origin + u + v, origin + u + w), (2, 3)),
+        SolidFace("face1", Rectangle(origin + w, origin + w + u, origin + w + v), (1, 2)),
+        SolidFace("face2", Rectangle(origin, origin + u, origin + w), (1, 3)),
+        SolidFace("face3", Rectangle(origin + u, origin + u + v, origin + u + w), (2, 3)),
+        SolidFace("face4", Rectangle(origin + v + u, origin + v, origin + v + u + w), (-1, 3)),
+        SolidFace("face5", Rectangle(origin + v, origin, origin + v + w), (-2, 3)),
+        SolidFace("face6", Rectangle(origin + v, origin + v + u, origin), (1, -2)),
     ]
 
 
@@ -908,6 +917,9 @@ def box_solid(axes: BoxAxes, notes: list[Note]) -> BoxSolid:
 
 _PIPE_REASON = "pipes generate fluid nodes and convective links, which are not modelled"
 
+#: Primitives that only ever cut: read, but never part of the model themselves.
+CUTTING_ONLY: frozenset[str] = frozenset({"SHELL_HALF_SPACE"})
+
 #: ESATAN constructs that are recognised but have no pycanha representation.
 #:
 #: Listing them is what turns "we have never heard of this" into a specific
@@ -915,7 +927,6 @@ _PIPE_REASON = "pipes generate fluid nodes and convective links, which are not m
 UNSUPPORTED_PRIMITIVES: dict[str, str] = {
     "SHELL_TORUS": "there is no torus primitive",
     "SHELL_SCS_TORUS": "there is no torus primitive",
-    "SHELL_HALF_SPACE": "an infinite planar cutter has no equivalent",
     "SHELL_PIPE": _PIPE_REASON,
     "SHELL_SCS_PIPE": _PIPE_REASON,
     "SHELL_PIPE_BEND": _PIPE_REASON,
@@ -943,7 +954,9 @@ UNSUPPORTED_CONSTRUCTS: dict[str, str] = {
 #: reason, and separately from the catch-all summary.
 GEOMETRY_ALTERING_PROCEDURES: dict[str, str] = {
     "REMOVE_FACE": (
-        "the face pair stays in place, so the surface keeps area the source model does not have"
+        "the face pair is one cell of a meshed face or part of a cut group (or the face was "
+        "not found), which the scene tree cannot remove; it stays in place, so the surface "
+        "keeps area the source model does not have"
     ),
     "RESTORE_FACE": "no face was ever removed here, so there is nothing to restore",
     "RESTORE_FACES": "no face was ever removed here, so there is nothing to restore",
@@ -964,6 +977,10 @@ ACTIVITY: dict[str, tuple[bool, bool]] = {
     "conductive": (False, True),
 }
 
+#: Other activity names of the format, and the :data:`ACTIVITY` entry each one
+#: is: "THM_ACTIVE" is a surface that only conducts.
+ACTIVITY_ALIASES: dict[str, str] = {"thm_active": "conductive"}
+
 #: The reverse of :data:`ACTIVITY`, for the writer.
 _ACTIVITY_NAMES: dict[tuple[bool, bool], str] = {
     sides: name.capitalize() for name, sides in ACTIVITY.items()
@@ -975,26 +992,19 @@ def activity_name(*, radiative: bool, conductive: bool) -> str:
     return _ACTIVITY_NAMES[radiative, conductive]
 
 
-def split_thickness(
-    total: float, side1_conductive: bool, side2_conductive: bool
-) -> tuple[float, float]:
+def split_thickness(total: float) -> tuple[float, float]:
     """Share a ``composition = "SINGLE"`` thickness between the two surfaces.
 
     ESATAN carries one thickness for the whole shell; pycanha stores one per
-    side.  Half goes to each participating surface, matching how ESATAN itself
-    splits a single thickness when it exports a model, and all of it to the one
-    surface that participates when only one does.
-
-    Participating means *conductively* active: a thickness is only ever read as
-    a conduction length, so a side that does not conduct has no use for one.
+    side.  ESATAN gives half of it to the nodes of each surface, for the
+    capacitance and for the conductors, whatever the surfaces' activity: a
+    node on both surfaces has the two halves, a node on one surface has one
+    half (Workbench User Manual 8.1.5.3; the STEP-TAS mapping of ``thick``:
+    "If only one surface is active only half of the thickness will be used").
+    A side that does not conduct contributes nothing to the conduction build
+    anyway, so its half only enters the capacitance.
     """
-    if side1_conductive and side2_conductive:
-        return total / 2.0, total / 2.0
-    if side1_conductive:
-        return total, 0.0
-    if side2_conductive:
-        return 0.0, total
-    return 0.0, 0.0
+    return total / 2.0, total / 2.0
 
 
 def bulk_from_triple(name: str, values: Sequence[float]) -> BulkMaterial | None:
@@ -1016,8 +1026,8 @@ def bulk_from_triple(name: str, values: Sequence[float]) -> BulkMaterial | None:
 
 #: ESATAN's eight-value optical row, in source order.
 #:
-#: The two diffuse reflectivities are derived (``refl = 1 - emiss - transm``),
-#: which is why pycanha keeps six numbers rather than eight.
+#: The two diffuse reflectivities are derived (``refl = 1 - emiss - transm -
+#: spec_refl``), which is why pycanha keeps six numbers rather than eight.
 OPTICAL_ROW = (
     "ir_emiss",
     "ir_refl",

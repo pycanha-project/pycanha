@@ -14,8 +14,14 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from ... import log
 from .errors import EsatanParseError
+from .includes import IncludeResolver
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _INCLUDE_RE = re.compile(r"""\$INCLUDE\s+["']([^"']+)["']""")
 
@@ -54,6 +60,36 @@ def sanitise_d_notation(text: str) -> str:
     return _FORTRAN_D_NUMBER_RE.sub(r"\1e\2", text)
 
 
+def comment_start(line: str) -> int:
+    """Index of the ``#`` that starts an ESATAN comment on ``line``, or -1.
+
+    A ``#`` inside a character string is data, not a comment: node labels
+    (``'PLATE#1'``), node lists (``'#1-100'``) and ``$INCLUDE`` paths.
+    """
+    quote = ""
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#":
+            return i
+    return -1
+
+
+def is_fortran_comment_line(line: str) -> bool:
+    """A Fortran column-1 comment: C / c / * / ! then whitespace or end of line.
+
+    ``C`` alone, ``C this is a comment`` and ``* foo`` are comments;
+    ``Cp(2,2)``, ``CALL`` and ``CONSTANTS`` are not.
+    """
+    if line[:1] not in ("C", "c", "*", "!"):
+        return False
+    tail = line[1:2]
+    return tail == "" or tail.isspace()
+
+
 def strip_data_comments(text: str) -> str:
     """Strip ESATAN ``#`` end-of-line comments and Fortran column-1 ``C``.
 
@@ -62,32 +98,42 @@ def strip_data_comments(text: str) -> str:
     """
     lines: list[str] = []
     for raw in text.splitlines():
-        # Fortran column-1 comment marker: a line is a comment if it starts
-        # with C/c/*/! and the next character is whitespace or end-of-line
-        # (so ``C`` alone, ``C this is a comment`` and ``* foo`` are stripped
-        # but ``Cp(2,2)``, ``CALL`` and ``CONSTANTS`` are kept).
-        if raw[:1] in ("C", "c", "*", "!"):
-            tail = raw[1:2]
-            if tail == "" or tail.isspace():
-                continue
-        # ESATAN end-of-line comment.  Quoted node labels never contain '#',
-        # so a plain split is safe in practice for data blocks.
-        idx = raw.find("#")
+        if is_fortran_comment_line(raw):
+            continue
+        # ESATAN end-of-line comment; a '#' inside a string is kept.
+        idx = comment_start(raw)
         line = raw[:idx] if idx != -1 else raw
         lines.append(line)
     return "\n".join(lines)
 
 
+def _include_paths(text: str) -> list[str]:
+    """The files the ``$INCLUDE`` lines of *text* name, commented-out ones left out."""
+    found: list[str] = []
+    for line in text.splitlines():
+        if "$INCLUDE" not in line.upper() or is_fortran_comment_line(line):
+            continue
+        cut = comment_start(line)
+        found.extend(_INCLUDE_RE.findall(line if cut == -1 else line[:cut]))
+    return found
+
+
+def _log_relocation(old: str, new: Path) -> None:
+    log.info(f"$INCLUDE paths under '{old}' are read from '{new}'")
+
+
 def expand_includes(
     filepath: str | Path,
     *,
+    relocate_includes: bool = False,
+    _resolver: IncludeResolver | None = None,
     _stack: tuple[Path, ...] = (),
 ) -> str:
     """Read ``filepath`` and recursively inline every ``$INCLUDE``.
 
-    Includes resolve as absolute paths if absolute, otherwise relative to
-    the directory of the *including* file.  Cycles raise
-    :class:`EsatanParseError`.
+    An include is looked for where it says (see :mod:`pycanha.io.esatan.includes`,
+    which also explains *relocate_includes*); one that cannot be found, and an
+    include cycle, raise :class:`EsatanParseError`.
     """
     path = Path(filepath).resolve()
     if path in _stack:
@@ -101,14 +147,29 @@ def expand_includes(
         msg = f"could not read ESATAN file {path}: {exc}"
         raise EsatanParseError(msg) from exc
 
-    base_dir = path.parent
+    resolver = _resolver
+    if resolver is None:
+        resolver = IncludeResolver(path, relocate=relocate_includes, on_relocated=_log_relocation)
+        resolver.set_root_includes(_include_paths(text))
     new_stack = (*_stack, path)
 
-    def _replace(match: re.Match[str]) -> str:
-        raw = match.group(1)
-        candidate = Path(raw)
-        if not candidate.is_absolute():
-            candidate = base_dir / candidate
-        return expand_includes(candidate, _stack=new_stack)
+    def _inliner(number: int) -> Callable[[re.Match[str]], str]:
+        """Replaces an $INCLUDE on line *number* with the text it names."""
 
-    return _INCLUDE_RE.sub(_replace, text)
+        def inline(match: re.Match[str]) -> str:
+            target = resolver.resolve(match.group(1), path, line=number)
+            return expand_includes(target, _resolver=resolver, _stack=new_stack)
+
+        return inline
+
+    # Only an $INCLUDE in the code part of a line is expanded: one after a
+    # '#' or on a column-1 comment line is commented out.
+    out: list[str] = []
+    for number, line in enumerate(text.splitlines(keepends=True), start=1):
+        if "$INCLUDE" not in line.upper() or is_fortran_comment_line(line):
+            out.append(line)
+            continue
+        cut = comment_start(line)
+        code, comment = (line, "") if cut == -1 else (line[:cut], line[cut:])
+        out.append(_INCLUDE_RE.sub(_inliner(number), code) + comment)
+    return "".join(out)

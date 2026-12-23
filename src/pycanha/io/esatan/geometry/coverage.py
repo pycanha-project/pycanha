@@ -102,7 +102,12 @@ _INVENTORY: Mapping[str, _Entry] = {
         "height along the base normal, so the prism is a right one",
     ),
     "SHELL_TORUS": _Entry("primitive"),
-    "SHELL_HALF_SPACE": _Entry("primitive", "an infinite cutter; cannot be displayed"),
+    "SHELL_HALF_SPACE": _Entry(
+        "primitive",
+        "the plane z = height, cutting with either sense; it only cuts, so it is never "
+        "part of the model",
+        status="supported",
+    ),
     "SHELL_PIPE": _Entry("component", _PIPES),
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
     "SOLID_CYLINDER_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
@@ -113,10 +118,14 @@ _INVENTORY: Mapping[str, _Entry] = {
     "combine (+)": _Entry("structure", status="supported"),
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
-        "structure", "keeps what the cutter encloses", status="unsupported"
+        "structure",
+        "keeps what a closed cutter encloses; a flat shell cuts with either sense",
+        status="unsupported",
     ),
     "cut with a planar cutter": _Entry(
-        "structure", "cutters must bound a solid", status="unsupported"
+        "structure",
+        "a flat shell or a SHELL_HALF_SPACE cuts away one side of its plane, either sense",
+        status="supported",
     ),
     "cut with a box": _Entry(
         "structure", "re-read as a closed solid when it appears after a -", status="supported"
@@ -136,6 +145,12 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="supported",
     ),
     "TRANSLATE": _Entry("transform", status="supported"),
+    "copy by TRANSLATE / ROTATE": _Entry(
+        "transform",
+        "Y = TRANSLATE(object_name = X, ...) makes Y a moved copy and leaves X; the parts "
+        "of a copied group are named after the copy",
+        status="supported",
+    ),
     "ASSEMBLE, static": _Entry("structure", "orientation NO_ORIENTATION", status="supported"),
     "ASSEMBLE, kinematic": _Entry(
         "structure", "imported in its initial pose; the motion is dropped", status="lossy"
@@ -148,7 +163,10 @@ _INVENTORY: Mapping[str, _Entry] = {
         "nodes", "auto-numbering cannot be reconstructed", status="dropped"
     ),
     "ndeltaY_X (per direction)": _Entry(
-        "nodes", "a single scalar step; the first value is used", status="lossy"
+        "nodes",
+        "exact when one step reproduces the pair (d2 = d1 * n1, one row or one column); "
+        "otherwise the first value is used",
+        status="lossy",
     ),
     "face order within a surface": _Entry(
         "nodes", "direction 1 varies fastest, as STEP-TAS does", status="supported"
@@ -173,13 +191,18 @@ _INVENTORY: Mapping[str, _Entry] = {
     "label1 / label2": _Entry("attribute", status="dropped"),
     "criticality1 / criticality2": _Entry("attribute", status="dropped"),
     "model1 / model2 (sub-model)": _Entry(
-        "attribute", "the most valuable loss for correlating results", status="dropped"
+        "attribute",
+        "the most valuable loss for correlating results; two sub-models on one node "
+        "number are an error",
+        status="dropped",
     ),
     "analysis_type Finite Element": _Entry(
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
     ),
     "through_cond / conductance / emittance": _Entry(
-        "attribute", "no through-thickness couplings are generated", status="dropped"
+        "attribute",
+        "NONE and EFFECTIVE are errors: the sides are linked through the bulk",
+        status="dropped",
     ),
     "insulation1 / insulation2": _Entry("attribute", status="dropped"),
     "sense on a non-cutter": _Entry("attribute", "has no effect except on cutting", status="n/a"),
@@ -188,12 +211,18 @@ _INVENTORY: Mapping[str, _Entry] = {
         "material", "[density, specific heat, conductivity]", status="supported"
     ),
     "DEFINE_BULK": _Entry("material", status="supported"),
-    "orthotropic bulk": _Entry("material", "only the first conductivity is kept", status="lossy"),
+    "orthotropic bulk": _Entry(
+        "material", "cond1 is kept as the single conductivity", status="lossy"
+    ),
     "OPTICAL + 8-value row": _Entry(
         "material", "the two diffuse reflectivities are derived", status="supported"
     ),
     "DEFINE_OPTICAL": _Entry("material", status="supported"),
-    "[BOL] / [EOL] rows": _Entry("material", "the default row is used", status="dropped"),
+    "[BOL] / [EOL] rows": _Entry(
+        "material",
+        "selected with prop_env; an optical without the selected row uses its default",
+        status="supported",
+    ),
     # -- statements
     "POINT declaration": _Entry("statement", status="supported"),
     "REAL / INTEGER / CONST": _Entry("statement", status="supported"),
@@ -222,14 +251,43 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "INCLUDE": _Entry("statement", "spliced, keeping per-file line numbers", status="supported"),
     "DEFINE (substitution)": _Entry("statement", status="unsupported"),
-    "DEFINE_GEOMETRY_ATTRIBUTES": _Entry("statement", status="supported"),
+    "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
+        "statement",
+        "shell_surfaces selections, and node numbers on the faces of one cell while the "
+        "surface still runs in step; other faces, solid_surfaces and volumes selections "
+        "are skipped",
+        status="lossy",
+    ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),
     "dotted attribute assignment": _Entry("statement", status="supported"),
+    "DELETE_GEOMETRY / DELETE_SHELL": _Entry(
+        "statement", "also takes a part out of a cut group", status="supported"
+    ),
     "REMOVE_FACE / RESTORE_FACES": _Entry(
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
-    "PROPERTY / DEFINE_PROPERTY": _Entry("statement", status="unsupported"),
-    "GROUP": _Entry("statement", status="unsupported"),
+    "PROPERTY / DEFINE_PROPERTY": _Entry(
+        "statement",
+        "a bulk takes the value at 0 °C (ERG_PROPERTY_FROZEN); no dependence is kept",
+        status="lossy",
+    ),
+    "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
+    "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
+        "conductor",
+        "kept as a record of the read; no conductors are generated",
+        status="unsupported",
+    ),
+    "DEFINE_CONTACT_ZONE": _Entry(
+        "conductor",
+        "kept as a record of the read; no conductors are generated",
+        status="unsupported",
+    ),
+    "CONDUCTIVE_CONDUCTOR": _Entry(
+        "conductor", "kept as a record of the read, not applied", status="unsupported"
+    ),
+    "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": _Entry(
+        "boundary condition", "kept as a record of the read, not applied", status="unsupported"
+    ),
     "CAVITY": _Entry("statement", status="unsupported"),
 }
 
@@ -263,7 +321,17 @@ _PATTERNS: Mapping[str, str] = {
     "cut (-), sense = +1": (
         r"(?s)\b(\w+)\s*=\s*[\w.]+\s*\(\s*(?:[^()]*?,)?\s*sense\s*=\s*1\b.*?-\s*\1\b"
     ),
-    "cut with a planar cutter": r"SHELL_HALF_SPACE",
+    # A half-space, or a flat shell found as the operand of a subtraction.
+    "cut with a planar cutter": (
+        r"(?s)SHELL_HALF_SPACE\s*\(|\b(\w+)\s*=\s*SHELL_(?:SCS_)?(?:RECTANGLE|TRIANGLE"
+        r"|QUADRILATERAL|DISC)\s*\(.*?-\s*\1\b"
+    ),
+    # A transformation whose result is not the object it moves.
+    "copy by TRANSLATE / ROTATE": (
+        r"\b(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w+"
+    ),
+    "DELETE_GEOMETRY / DELETE_SHELL": r"\bDELETE_(?:GEOMETRY|SHELL)\s*\(",
+    "PROPERTY / DEFINE_PROPERTY": r"\bDEFINE_PROPERTY\s*\(",
     # Both operators in one assignment, which says the cut applies to the
     # combination.  Matched from the `=` to the statement's semicolon so that a
     # `+` and a `-` in two neighbouring statements cannot pass for one.
@@ -315,6 +383,10 @@ _PATTERNS: Mapping[str, str] = {
     "expressions and functions": r"=\s*(TAN|SQRT|SIN|COS)\s*\(",
     "dotted attribute assignment": r"^\w+\.\w+\s*=",
     "REMOVE_FACE / RESTORE_FACES": r"REMOVE_FACE\s*\(",
+    "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": (
+        r"\b(TOTAL_AREA_HEAT_LOAD|TOTAL_VOLUME_HEAT_LOAD|HEAT_LOAD_PER_\w+|TEMPERATURE"
+        r"|INITIAL_TEMPERATURE)\s*\("
+    ),
 }
 
 

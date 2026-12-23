@@ -31,13 +31,11 @@ from lark import Lark, Token, Tree
 from lark.exceptions import LarkError
 
 from .attributes import ESATAN_NODE_ATTRS
-from .preprocessor import sanitise_d_notation
+from .preprocessor import comment_start, is_fortran_comment_line, sanitise_d_notation
 
 # LHS of an entity assignment: an attribute prefix immediately followed by a
 # node number, e.g. ``QI1060``, ``T2000``, ``C27``.
 _ENTITY_LHS_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
-
-_FORTRAN_COMMENT_PREFIXES = ("C", "c", "*", "!")
 
 
 @lru_cache(maxsize=1)
@@ -56,6 +54,28 @@ def translate_block(block_name: str, text: str) -> list[str]:
     """Translate one imperative block body to a list of Python source lines."""
     _ = block_name  # reserved for future block-specific handling (M2/M3)
     return [_translate_logical_line(line) for line in _logical_lines(text)]
+
+
+def count_statements(text: str) -> int:
+    """Number of statements in an operations block (comments and blank lines aside)."""
+    return len(code_lines(text))
+
+
+def code_lines(text: str) -> list[str]:
+    """The code of each logical line of an operations block, without its comment.
+
+    Comment lines and blank lines are left out; ``&`` continuations are joined.
+    """
+    out: list[str] = []
+    for line in _logical_lines(text):
+        if is_fortran_comment_line(line):
+            continue
+        stripped = line.strip()
+        cut = comment_start(stripped)
+        code = (stripped if cut == -1 else stripped[:cut]).strip()
+        if code:
+            out.append(code)
+    return out
 
 
 def _logical_lines(text: str) -> list[str]:
@@ -89,25 +109,18 @@ def _join_parts(parts: list[str]) -> str:
 
 
 def _translate_logical_line(line: str) -> str:
-    if _is_fortran_comment(line):
+    if is_fortran_comment_line(line):
         return _comment(line[1:])
     stripped = line.strip()
     if not stripped:
         return ""
     if stripped.startswith("#"):
         return _comment(stripped[1:])
-    code = stripped.split("#", 1)[0].strip()  # drop inline ESATAN comment
+    cut = comment_start(stripped)  # drop inline ESATAN comment; a '#' in a string stays
+    code = (stripped if cut == -1 else stripped[:cut]).strip()
     if not code:
         return ""
     return _translate_statement(code)
-
-
-def _is_fortran_comment(line: str) -> bool:
-    """A Fortran column-1 comment: C / c / * / ! then whitespace or EOL."""
-    if line[:1] not in _FORTRAN_COMMENT_PREFIXES:
-        return False
-    tail = line[1:2]
-    return tail == "" or tail.isspace()
 
 
 def _translate_statement(code: str) -> str:

@@ -111,6 +111,25 @@ values that are expressions instead of numbers become parameters and formulas,
 attached once the whole network exists. ``$ARRAYS`` are also registered as
 lookup tables on ``model.tmm.thermal_data.tables``.
 
+The model's temperatures are in kelvin. ``temperature_units`` gives the scale
+of the deck's, which is set by its ``TABS``, the offset to kelvin:
+
+.. code-block:: python
+
+   reader.parse_analysis_file("model.d")                           # TABS of the deck
+   reader.parse_analysis_file("model.d", temperature_units="K")    # or "C", or an offset
+
+With the default ``"auto"``, the reader takes the ``TABS`` the deck sets, or
+273.15 (Celsius) when it sets none. A deck that sets ``TABS`` more than once,
+for instance in two ``IF`` branches of ``$EXECUTION``, raises: the reader does
+not follow the branches, so pass the scale. An explicit scale wins over the
+deck's ``TABS``, with a warning when they differ. The scale applies to node
+temperatures, to ``Tn`` and ``TABS`` inside expressions and to temperature
+formulas. Literals with a unit (``72.5[K]``, ``-270[C]``) and the literal node
+temperatures of ``$MODEL name, TEMP = K`` are taken in their own unit;
+Fahrenheit and Rankine raise. A ``STEFAN`` different from the solvers' value is
+a warning.
+
 ``$EVENTS``, ``$SUBROUTINES``, ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``,
 ``$VARIABLES2`` and ``$OUTPUTS`` are translated to Python.
 ``emit_python_script=True`` writes the translation next to the source file:

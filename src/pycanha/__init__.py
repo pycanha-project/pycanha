@@ -1,6 +1,7 @@
 """PyCanha — Thermal analysis Python package built on pycanha-core."""
 
 from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -10,11 +11,19 @@ if TYPE_CHECKING:
     from .thermalmodel import ThermalModel
     from .tmm.node import NodeType
 
+    ACCELERATE_ENABLED = pcc.ACCELERATE_ENABLED
     LogLevel = pcc.LogLevel
+    MKL_ENABLED = pcc.MKL_ENABLED
     print_package_info = pcc.print_package_info
 
+try:
+    __version__ = version("pycanha")
+except PackageNotFoundError:  # pragma: no cover - a source tree that is not installed
+    __version__ = "0+unknown"
 
 __all__ = [
+    "ACCELERATE_ENABLED",
+    "MKL_ENABLED",
     "LogLevel",
     "NodeType",
     "ThermalModel",
@@ -62,7 +71,9 @@ def __getattr__(name: str) -> Any:
         return thermal_model
 
     root_exports = {
+        "ACCELERATE_ENABLED",
         "LogLevel",
+        "MKL_ENABLED",
         "print_package_info",
     }
 

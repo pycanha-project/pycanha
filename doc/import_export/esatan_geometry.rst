@@ -25,6 +25,78 @@ The import report, its severities and the ``strict`` and ``on_diagnostic``
 options are described in :doc:`index`.
 
 
+Reading options
+---------------
+
+``prop_env``
+   The property environment (``"EOL"``, say) whose optical rows are used, as a
+   radiative case selects it. An optical with no row for it, and every optical
+   when it is ``None``, uses its default row.
+
+``relocate_includes``
+   An included file that cannot be found raises ``EsatanParseError``. Models
+   often name their includes by absolute paths on the machine they were written
+   on; with ``relocate_includes=True`` they are looked for in the model's
+   folder (or a folder above it) instead. One old to new folder pair is chosen
+   for the whole read and reported as ``ERG_INCLUDE_RELOCATED``.
+
+``temperature_units``
+   The scale of the temperature axis of the property tables, ``"C"`` (the
+   default) or ``"K"``. See `Materials`_.
+
+
+Materials
+---------
+
+A bulk material gives the shell its density, specific heat and conductivity.
+
+A value may name a temperature table (``DEFINE_PROPERTY``). The model holds one
+number per property, so the table's value at 0 °C is used, and the read reports
+``ERG_PROPERTY_FROZEN`` with the bulks concerned. ``temperature_units`` says
+where 0 °C is on the table's axis: ``x = 0`` in Celsius, ``x = 273.15`` in
+kelvin. A Celsius table that never goes below 0, or a kelvin table that does,
+is reported as ``ERG_PROPERTY_SCALE``, since the scale is probably the other
+one.
+
+An orthotropic bulk keeps ``cond1`` as its conductivity; ``cond2`` and
+``cond3`` are dropped with ``ERG_ORTHOTROPIC_BULK``.
+
+The two sides of a shell are always linked through the bulk conductivity.
+``through_cond = NONE`` and ``through_cond = EFFECTIVE`` ask for something
+else, so they are reported as errors (``ERG_THROUGH_THICKNESS``): the geometry
+loads, but the conductance through the thickness is not the one the model
+asks for.
+
+
+Node numbers
+------------
+
+The faces of side Y are numbered from ``nbaseY``, stepping by ``ndeltaY``
+across the mesh.
+
+``ndeltaY_1`` and ``ndeltaY_2`` step each mesh direction on its own. One step
+is kept when it describes the mesh exactly: the step along direction 2 equal to
+the step along direction 1 times the number of cells in direction 1, or a mesh
+one row or one column wide. Any other pair is reported as
+``ERG_PER_DIRECTION_NDELTA``, and the faces past the first row are numbered
+with the step along direction 1.
+
+``DEFINE_GEOMETRY_ATTRIBUTES`` with ``faces = {...}`` and ``nbase`` renumbers
+single cells; faces ``2k - 1`` and ``2k`` are the two sides of cell ``k``. It is
+applied when the side still numbers its cells with one start and one step
+afterwards (the step may be negative). A side that does not is reported as
+``ERG_ATTRIBUTE_SELECTION`` and keeps its own numbering.
+
+Sub-models share one node-number space here. Two named sub-models that use the
+same node number are an error, ``ERG_SUBMODEL_NODE_CLASH``, which lists the
+first numbers concerned.
+
+Labels, criticalities and sub-model names have no place in the model. Each
+kind is reported once per file, with the count and the first surfaces
+(``ERG_DROPPED_LABEL``, ``ERG_DROPPED_CRITICALITY``,
+``ERG_DROPPED_SUBMODEL``).
+
+
 Writing
 -------
 
