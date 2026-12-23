@@ -1547,6 +1547,59 @@ def test_a_flat_cutter_is_a_tool_not_a_surface(tmp_path: Path) -> None:
     assert cutter.name == "K_half_space"
 
 
+# A half-space at height 0 is the plane z = 0; turned about y it is x = 0, with
+# its default sense taking away x > 0, and moved it is x = 0.6.
+_HALF_SPACE = (
+    "GEOMETRY K;\nK = SHELL_HALF_SPACE({sense});\n"
+    "K = ROTATE(object_name = K, y_ang = 90.0);\n"
+    "K = TRANSLATE(object_name = K, x_dist = 0.6);\n"
+)
+
+
+@pytest.mark.parametrize(("sense", "left"), [("", 0.6), ("sense = 1", 0.6), ("sense = -1", 0.4)])
+def test_a_half_space_cuts_away_one_side_of_its_plane(
+    tmp_path: Path, sense: str, left: float
+) -> None:
+    model, diagnostics = build(
+        tmp_path, _PLATE_1M + _HALF_SPACE.format(sense=sense) + "GEOMETRY X;\nX = P - K;"
+    )
+    assert _cut_area(model) == pytest.approx(left)
+    assert not diagnostics.codes()
+    assert "K" not in _built_items(model)
+
+
+def test_a_half_space_cuts_every_target_it_is_taken_from(tmp_path: Path) -> None:
+    # It only ever cuts, so using it twice takes nothing from the first cut.
+    model, diagnostics = build(
+        tmp_path,
+        _PLATE_1M
+        + "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymin = 2.0, ymax = 3.0);\n"
+        + _HALF_SPACE.format(sense="")
+        + "GEOMETRY X;\nX = P - K;\nGEOMETRY Y;\nY = Q - K;\nM = X + Y;",
+    )
+    assert _cut_area(model) == pytest.approx(0.6)
+    assert _cut_area(model, "Y") == pytest.approx(0.6)
+    assert not diagnostics.codes()
+
+
+def test_a_half_space_added_to_a_group_is_left_out(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _PLATE_1M + _HALF_SPACE.format(sense="") + "GEOMETRY X;\nX = P + K;"
+    )
+    (added,) = [note for note in diagnostics if note.code == "ERG_HALF_SPACE_ADDED"]
+    assert added.severity.value == "warning"
+    assert "'K'" in added.message
+    assert _built_items(model) == {"P"}
+
+
+def test_an_unused_half_space_is_not_part_of_the_model(tmp_path: Path) -> None:
+    # Every other name nothing uses becomes part of the model; a half-space would
+    # be a 1 km cube there, so it stays out.
+    model, diagnostics = build(tmp_path, _PLATE_1M + _HALF_SPACE.format(sense=""))
+    assert _built_items(model) == {"P"}
+    assert not diagnostics.codes()
+
+
 # -- the model root ------------------------------------------------------------
 
 

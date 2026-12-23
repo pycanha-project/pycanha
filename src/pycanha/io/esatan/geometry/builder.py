@@ -41,6 +41,7 @@ from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
+from ...shapes import HALF_SPACE_SIZE, half_space_placement
 from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
@@ -63,6 +64,7 @@ from .mappings import (
     ACTIVITY,
     ACTIVITY_ALIASES,
     BOXES,
+    CUTTING_ONLY,
     GEOMETRY_ALTERING_PROCEDURES,
     OPTICAL_PROPERTIES,
     OPTICAL_ROW,
@@ -149,6 +151,18 @@ class _PropertyTables:
 
 
 @dataclasses.dataclass
+class _CutterShapes:
+    """What a name needs in order to cut, beyond the geometry registered for it."""
+
+    #: The solid a box stands for when it cuts (it is read as six faces).
+    box_axes: dict[str, BoxAxes] = dataclasses.field(default_factory=dict)
+    #: The solid a triangular prism stands for when it cuts (read as walls).
+    prism_corners: dict[str, PrismCorners] = dataclasses.field(default_factory=dict)
+    #: SHELL_HALF_SPACE names: cutting tools only, never part of the model.
+    half_spaces: set[str] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass
 class _SideRecords:
     """What the side attributes leave for the reports at the end of a read."""
 
@@ -229,10 +243,6 @@ _SIDELESS_ATTRIBUTES = {
 #: The primitives that are flat, and so cut as the plane they lie in.
 _FLAT_PRIMITIVES = (pcc.gmm.Rectangle, pcc.gmm.Triangle, pcc.gmm.Quadrilateral, pcc.gmm.Disc)
 
-#: Edge of the box that stands for a half-space when a flat shell cuts (m).  It
-#: only has to reach past every model this reads.
-_HALF_SPACE_SIZE = 1.0e3
-
 #: Anything the scene tree holds.
 type _Geometry = GeometryItem | GeometryGroup | GeometryGroupCutted
 
@@ -246,15 +256,6 @@ def _environment_key(environment: str | None) -> str | None:
     if environment is None:
         return None
     return environment.strip().lower() or None
-
-
-def _frame_with_z(direction: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    """A rotation whose third axis is *direction* (normalised)."""
-    z = direction / float(np.linalg.norm(direction))
-    helper = np.array([1.0, 0.0, 0.0]) if abs(z[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    x = np.cross(helper, z)
-    x /= float(np.linalg.norm(x))
-    return np.column_stack([x, np.cross(z, x), z])
 
 
 def _rotation_matrix(x_ang: float, y_ang: float, z_ang: float) -> npt.NDArray[np.float64]:
@@ -334,8 +335,7 @@ class _Builder:
         #: the whole table.
         self.multi_dim: set[str] = set()
         self.senses: dict[str, int] = {}
-        self.box_axes: dict[str, BoxAxes] = {}
-        self.prism_corners: dict[str, PrismCorners] = {}
+        self.tools = _CutterShapes()
         self.consumed: set[str] = set()
         self.unhandled: list[ast.Statement] = []
         self._order: list[str] = []
@@ -496,8 +496,13 @@ class _Builder:
         is an error in the core, and the file that produced it is perfectly
         legal, so the second name is skipped rather than allowed to raise.
         """
+        # A half-space only cuts, so one that nothing used is not geometry.
         roots = [
-            name for name in self._order if name not in self.consumed and name not in self._released
+            name
+            for name in self._order
+            if name not in self.consumed
+            and name not in self._released
+            and name not in self.tools.half_spaces
         ]
         main = self.geometries.get(model_name) if model_name else None
         if main is not None and not self._is_removed(main):
@@ -668,6 +673,8 @@ class _Builder:
             self._build_box(name, call, line)
         elif function in PRISMS:
             self._build_prism(name, call, line)
+        elif function in CUTTING_ONLY:
+            self._build_half_space(name, call)
         elif function in UNSUPPORTED_PRIMITIVES:
             self._skipped[name] = call.name
             self.diagnostics.unsupported(
@@ -1017,14 +1024,14 @@ class _Builder:
         self._retired.append(geometry)
         self.geometries[new] = renamed
         self._order[self._order.index(old)] = new
-        for names in (self.consumed, self._released):
+        for names in (self.consumed, self._released, self.tools.half_spaces):
             if old in names:
                 names.discard(old)
                 names.add(new)
         _move_key(self._faces, old, new)
         _move_key(self.senses, old, new)
-        _move_key(self.box_axes, old, new)
-        _move_key(self.prism_corners, old, new)
+        _move_key(self.tools.box_axes, old, new)
+        _move_key(self.tools.prism_corners, old, new)
         _move_key(self._boxes, old, new)
         _move_key(self._prisms, old, new)
         _move_key(self._skipped, old, new)
@@ -1563,7 +1570,7 @@ class _Builder:
                 line=line,
             )
             return
-        self.box_axes[name] = axes
+        self.tools.box_axes[name] = axes
         meshed = self._register_faces(name, faces, call, args, line)
         self._boxes[name] = (line, meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
@@ -1589,10 +1596,33 @@ class _Builder:
                 line=line,
             )
             return
-        self.prism_corners[name] = corners
+        self.tools.prism_corners[name] = corners
         meshed = self._register_faces(name, faces, call, args, line)
         self._prisms[name] = (line, len(faces), meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
+
+    def _build_half_space(self, name: str, call: ast.Call) -> None:
+        """A half-space: the plane z = ``height``, which only ever cuts.
+
+        It is held as a flat shell in that plane with surface 1 facing +Z, so
+        that a TRANSLATE or ROTATE moves the plane and a cut by it takes the
+        flat-cutter path: ``sense = 1`` (the default) takes away what lies on
+        the +Z side, ``sense = -1`` what lies on the -Z side.  The shell's extent
+        does not matter, since a flat cutter cuts as its whole plane, and it is
+        never attached to the model itself.
+        """
+        args = self._arguments(call)
+        height = args.real("height", 0.0)
+        half = 0.5 * HALF_SPACE_SIZE
+        corner = np.array([-half, -half, height])
+        plane = pcc.gmm.Rectangle(
+            corner,
+            corner + np.array([HALF_SPACE_SIZE, 0.0, 0.0]),
+            corner + np.array([0.0, HALF_SPACE_SIZE, 0.0]),
+        )
+        self.tools.half_spaces.add(name)
+        self.senses[name] = args.integer("sense", 1)
+        self._register(name, GeometryItem(self._core_name(name), plane, ThermalMesh()))
 
     def _register_faces(
         self,
@@ -2116,7 +2146,7 @@ class _Builder:
         # skipped -- must not take its siblings down with it: the surviving
         # operands are still combined, and only the missing one is reported.
         triples = [
-            (sign, term, self._geometry_operand(term, name, line))
+            (sign, term, self._operand(sign, term, name, line))
             for sign, term in zip(signs, terms, strict=True)
         ]
         kept = [(sign, term, child) for sign, term, child in triples if child is not None]
@@ -2141,6 +2171,20 @@ class _Builder:
             )
             return
         self._cut(name, targets, cutters, line)
+
+    def _operand(
+        self, sign: str, term: ast.Expr, owner: str, line: int
+    ) -> GeometryItem | GeometryGroup | GeometryGroupCutted | None:
+        """One operand of a composition; a half-space counts only after a ``-``."""
+        if sign == "+" and isinstance(term, ast.Ref) and term.name in self.tools.half_spaces:
+            self.diagnostics.warning(
+                "ERG_HALF_SPACE_ADDED",
+                f"'{owner}' adds '{term.name}', a SHELL_HALF_SPACE, which only cuts; "
+                "it is left out",
+                line=line,
+            )
+            return None
+        return self._geometry_operand(term, owner, line)
 
     def _geometry_operand(
         self, expr: ast.Expr, owner: str, line: int
@@ -2184,9 +2228,10 @@ class _Builder:
         if self._is_removed(geometry):
             # Its only face pair was removed: nothing of it takes part.
             return None
-        if expr.name in self.consumed:
+        if expr.name in self.consumed and expr.name not in self.tools.half_spaces:
             # A shell may take part in the hierarchy only once; reusing one
-            # would put the same object under two parents.
+            # would put the same object under two parents.  A half-space never
+            # enters it: each cut builds a solid of its own from it.
             self.diagnostics.error(
                 "ERG_REUSED_GEOMETRY",
                 f"'{expr.name}' is already part of the hierarchy and cannot also be used "
@@ -2289,12 +2334,10 @@ class _Builder:
         point = np.asarray(primitive.to_cartesian(middle), dtype=np.float64)
         normal = np.asarray(primitive.normal_at_uv(middle), dtype=np.float64)
         removed = normal if self.senses.get(name, 1) != -1 else -normal
-        placement = _transformation(
-            point + removed * (0.5 * _HALF_SPACE_SIZE), _frame_with_z(removed)
-        )
+        placement = _transformation(*half_space_placement(point, removed))
         return GeometryItem(
             self._fresh_name(f"{flat.name}_half_space"),
-            pcc.gmm.Cube(np.zeros(3), np.full(3, _HALF_SPACE_SIZE)),
+            pcc.gmm.Cube(np.zeros(3), np.full(3, HALF_SPACE_SIZE)),
             ThermalMesh(),
             placement.compose(flat.transform),
         )
@@ -2322,7 +2365,7 @@ class _Builder:
 
     def _box_solid_form(self, name: str, line: int) -> GeometryItem | None:
         """The closed-solid reading of a box, if *name* is one."""
-        axes = self.box_axes.get(name)
+        axes = self.tools.box_axes.get(name)
         if axes is None:
             return None
         notes: list[Note] = []
@@ -2359,7 +2402,7 @@ class _Builder:
         The prism's two triangular ends exist only in this reading, where they
         close the volume being subtracted and are never meshed or radiated.
         """
-        corners = self.prism_corners.get(name)
+        corners = self.tools.prism_corners.get(name)
         if corners is None:
             return None
         try:
@@ -2508,9 +2551,11 @@ class _Builder:
         parts: dict[int, GeometryItem] = {}
         copy = self._copied(original, self._core_name(name), parts)
         self._register(name, copy)
+        if source in self.tools.half_spaces:
+            self.tools.half_spaces.add(name)
         _copy_key(self.senses, source, name)
-        _copy_key(self.box_axes, source, name)
-        _copy_key(self.prism_corners, source, name)
+        _copy_key(self.tools.box_axes, source, name)
+        _copy_key(self.tools.prism_corners, source, name)
         _copy_key(self._boxes, source, name)
         _copy_key(self._prisms, source, name)
         faces = self._faces.get(source)

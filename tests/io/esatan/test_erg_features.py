@@ -33,6 +33,7 @@ from pycanha.gmm import (
     GeometryItem,
     GeometryModel,
 )
+from pycanha.gmm.mesh import ops as mesh_ops
 
 if TYPE_CHECKING:
     from pycanha.io.diagnostics import DiagnosticCollector
@@ -57,6 +58,7 @@ EXPECTED_CODES = {
     "ERG_PER_DIRECTION_NDELTA",
     "ERG_PRISM_DECOMPOSED",
     "ERG_PROPERTY_ENVIRONMENT",
+    "ERG_PROPERTY_FROZEN",
     "ERG_REBOUND_VARIABLE",
 }
 
@@ -553,20 +555,29 @@ def test_a_skipped_name_is_not_reported_twice_when_it_is_referred_to(tmp_path: P
     assert "ERG_UNKNOWN_GEOMETRY" not in diagnostics.codes()
 
 
-def test_an_infinite_planar_cutter_leaves_its_target_whole(tmp_path: Path) -> None:
-    """A half space bounds no volume, so the cut cannot be applied at all.
-
-    Dropping the target along with the cutter would lose a surface the file has;
-    leaving it uncut keeps it, with the difference reported.
-    """
-    model, diagnostics = build(tmp_path, HALF_SPACE_CUT, "KEEPER + HALVED")
-    assert diagnostics.codes() == {"ERG_UNSUPPORTED_PRIMITIVE", "ERG_SKIPPED_OPERAND"}
-    assert "PLANE_CUTTER" in next(
-        note.message for note in diagnostics if note.code == "ERG_UNSUPPORTED_PRIMITIVE"
+@pytest.mark.parametrize(
+    ("sense", "kept_height"),
+    [
+        # sense = -1 takes away what lies below z = 0.05: a cap 0.15 high is left.
+        ("sense = -1", 0.15),
+        # The default takes away what lies above it: a cap 0.25 high is left.
+        ("sense = 1", 0.25),
+    ],
+)
+def test_a_half_space_cuts_away_one_side_of_its_plane(
+    tmp_path: Path, sense: str, kept_height: float
+) -> None:
+    model, diagnostics = build(
+        tmp_path, HALF_SPACE_CUT.replace("sense = -1", sense), "KEEPER + HALVED"
     )
+    assert not diagnostics.codes()
+    cut = model.get_cut_group("HALVED")
+    # A spherical cap of height h on a sphere of radius R has area 2 pi R h.
+    area = float(mesh_ops.compute_areas(cut.mesh).sum())
+    assert area == pytest.approx(2 * math.pi * 0.2 * kept_height, rel=1e-3)
+    # The half-space is held by the cut only; it is never a surface of the model.
+    assert [cutter.name for cutter in cut.cutters] == ["PLANE_CUTTER_half_space"]
     assert "PLANE_CUTTER" not in names(model)
-    # A whole sphere of radius 0.2: nothing was taken off it.
-    assert model.get_item("SLICED").primitive.surface_area() == pytest.approx(4 * math.pi * 0.2**2)
 
 
 def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -> None:

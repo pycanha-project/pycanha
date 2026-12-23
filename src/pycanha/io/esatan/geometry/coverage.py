@@ -102,7 +102,12 @@ _INVENTORY: Mapping[str, _Entry] = {
         "height along the base normal, so the prism is a right one",
     ),
     "SHELL_TORUS": _Entry("primitive"),
-    "SHELL_HALF_SPACE": _Entry("primitive", "an infinite cutter; cannot be displayed"),
+    "SHELL_HALF_SPACE": _Entry(
+        "primitive",
+        "the plane z = height, cutting with either sense; it only cuts, so it is never "
+        "part of the model",
+        status="supported",
+    ),
     "SHELL_PIPE": _Entry("component", _PIPES),
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
     "SOLID_CYLINDER_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
@@ -119,8 +124,8 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "cut with a planar cutter": _Entry(
         "structure",
-        "SHELL_HALF_SPACE is not read; a flat shell cuts as the plane it lies in",
-        status="unsupported",
+        "a flat shell or a SHELL_HALF_SPACE cuts away one side of its plane, either sense",
+        status="supported",
     ),
     "cut with a box": _Entry(
         "structure", "re-read as a closed solid when it appears after a -", status="supported"
@@ -140,6 +145,12 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="supported",
     ),
     "TRANSLATE": _Entry("transform", status="supported"),
+    "copy by TRANSLATE / ROTATE": _Entry(
+        "transform",
+        "Y = TRANSLATE(object_name = X, ...) makes Y a moved copy and leaves X; the parts "
+        "of a copied group are named after the copy",
+        status="supported",
+    ),
     "ASSEMBLE, static": _Entry("structure", "orientation NO_ORIENTATION", status="supported"),
     "ASSEMBLE, kinematic": _Entry(
         "structure", "imported in its initial pose; the motion is dropped", status="lossy"
@@ -249,13 +260,16 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),
     "dotted attribute assignment": _Entry("statement", status="supported"),
+    "DELETE_GEOMETRY / DELETE_SHELL": _Entry(
+        "statement", "also takes a part out of a cut group", status="supported"
+    ),
     "REMOVE_FACE / RESTORE_FACES": _Entry(
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
     "PROPERTY / DEFINE_PROPERTY": _Entry(
         "statement",
         "a bulk takes the value at 0 °C (ERG_PROPERTY_FROZEN); no dependence is kept",
-        status="unsupported",
+        status="lossy",
     ),
     "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
     "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
@@ -307,7 +321,17 @@ _PATTERNS: Mapping[str, str] = {
     "cut (-), sense = +1": (
         r"(?s)\b(\w+)\s*=\s*[\w.]+\s*\(\s*(?:[^()]*?,)?\s*sense\s*=\s*1\b.*?-\s*\1\b"
     ),
-    "cut with a planar cutter": r"SHELL_HALF_SPACE",
+    # A half-space, or a flat shell found as the operand of a subtraction.
+    "cut with a planar cutter": (
+        r"(?s)SHELL_HALF_SPACE\s*\(|\b(\w+)\s*=\s*SHELL_(?:SCS_)?(?:RECTANGLE|TRIANGLE"
+        r"|QUADRILATERAL|DISC)\s*\(.*?-\s*\1\b"
+    ),
+    # A transformation whose result is not the object it moves.
+    "copy by TRANSLATE / ROTATE": (
+        r"\b(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w+"
+    ),
+    "DELETE_GEOMETRY / DELETE_SHELL": r"\bDELETE_(?:GEOMETRY|SHELL)\s*\(",
+    "PROPERTY / DEFINE_PROPERTY": r"\bDEFINE_PROPERTY\s*\(",
     # Both operators in one assignment, which says the cut applies to the
     # combination.  Matched from the `=` to the statement's semicolon so that a
     # `+` and a `-` in two neighbouring statements cannot pass for one.
