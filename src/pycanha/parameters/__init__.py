@@ -6,27 +6,54 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .entity import Entity, EntityType
     from .formula import (
+        CallableFormula,
         DerivativeParameterRegistry,
         ExpressionFormula,
+        FailedFormula,
         Formula,
+        FormulaDependencies,
+        FormulaIterator,
+        FormulaKind,
+        FormulaTemplate,
         GeneralFormula,
-        ParameterFormula,
-        ValueFormula,
+        GeneratedFormula,
+        GenerationReport,
+        NodeSlot,
+        NumberSlot,
+        Origin,
+        OriginRank,
+        may_overwrite,
+        rank,
     )
     from .formulas import Formulas
-    from .parameters import Parameters
+    from .parameters import Parameters, Table, TableGeneration, TableRange
 
 __all__ = [
+    "CallableFormula",
     "DerivativeParameterRegistry",
     "Entity",
     "EntityType",
     "ExpressionFormula",
+    "FailedFormula",
     "Formula",
+    "FormulaDependencies",
+    "FormulaIterator",
+    "FormulaKind",
+    "FormulaTemplate",
     "Formulas",
     "GeneralFormula",
-    "ParameterFormula",
+    "GeneratedFormula",
+    "GenerationReport",
+    "NodeSlot",
+    "NumberSlot",
+    "Origin",
+    "OriginRank",
     "Parameters",
-    "ValueFormula",
+    "Table",
+    "TableGeneration",
+    "TableRange",
+    "may_overwrite",
+    "rank",
 ]
 
 
@@ -34,16 +61,31 @@ def __getattr__(name: str) -> Any:
     # Re-export on demand so importing formulas does not immediately import tmm,
     # which would otherwise create a package initialization cycle.
     module_exports = {
+        "CallableFormula": (".formula", "CallableFormula"),
         "DerivativeParameterRegistry": (".formula", "DerivativeParameterRegistry"),
         "Entity": (".entity", "Entity"),
         "EntityType": (".entity", "EntityType"),
         "ExpressionFormula": (".formula", "ExpressionFormula"),
+        "FailedFormula": (".formula", "FailedFormula"),
         "Formula": (".formula", "Formula"),
+        "FormulaDependencies": (".formula", "FormulaDependencies"),
+        "FormulaIterator": (".formula", "FormulaIterator"),
+        "FormulaKind": (".formula", "FormulaKind"),
+        "FormulaTemplate": (".formula", "FormulaTemplate"),
         "Formulas": (".formulas", "Formulas"),
         "GeneralFormula": (".formula", "GeneralFormula"),
-        "ParameterFormula": (".formula", "ParameterFormula"),
+        "GeneratedFormula": (".formula", "GeneratedFormula"),
+        "GenerationReport": (".formula", "GenerationReport"),
+        "NodeSlot": (".formula", "NodeSlot"),
+        "NumberSlot": (".formula", "NumberSlot"),
+        "Origin": (".formula", "Origin"),
+        "OriginRank": (".formula", "OriginRank"),
         "Parameters": (".parameters", "Parameters"),
-        "ValueFormula": (".formula", "ValueFormula"),
+        "Table": (".parameters", "Table"),
+        "TableGeneration": (".parameters", "TableGeneration"),
+        "TableRange": (".parameters", "TableRange"),
+        "may_overwrite": (".formula", "may_overwrite"),
+        "rank": (".formula", "rank"),
     }
 
     if name not in module_exports:

@@ -47,6 +47,9 @@ from .trimesh import TriMeshD, TriMeshF
 #: Meshing tolerances (chordal deviation).
 MeshOptions = pcc.gmm.MeshOptions
 
+#: What a cutter removes: the part outside or the part inside it.
+CutSense = pcc.gmm.CutSense
+
 #: Meshes a single primitive against a ThermalMesh into a TriMeshD.
 UvMesher = pcc.gmm.UvMesher
 
@@ -68,6 +71,7 @@ __all__ = [
     "Cone",
     "CoordinateTransformation",
     "Cube",
+    "CutSense",
     "Cylinder",
     "Disc",
     "FacePairGeometry",

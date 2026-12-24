@@ -64,10 +64,25 @@ def test_the_builder_is_also_a_free_function() -> None:
     assert report.nodes_created == 8
 
 
-def test_a_tmm_that_already_holds_nodes_is_refused() -> None:
-    """There is no merge semantics, so a second build has to say so."""
+def test_a_second_build_writes_the_same_network_in_place() -> None:
+    """The network the geometry gives does not depend on what it gave before."""
     model, _ = built(plate())
-    with pytest.raises(ValueError, match=r"(?i)node|coupling"):
+    before = [part.tolist() for part in model.tmm.conductive_couplings.to_arrays()]
+    capacities = [model.tmm.nodes.get_C(number) for number in model.tmm.nodes.node_numbers()]
+
+    report = model.build_tmm_from_gmm()
+
+    assert report.existing.merged
+    assert report.existing.in_place
+    assert [part.tolist() for part in model.tmm.conductive_couplings.to_arrays()] == before
+    assert [model.tmm.nodes.get_C(n) for n in model.tmm.nodes.node_numbers()] == capacities
+
+
+def test_a_node_of_the_user_with_a_number_of_the_geometry_is_refused() -> None:
+    model = pc.ThermalModel()
+    model.gmm.add(GeometryItem("P", Rectangle([0, 0, 0], [1, 0, 0], [0, 1, 0]), plate()))
+    model.tmm.add_node(100)
+    with pytest.raises(ValueError, match="100"):
         model.build_tmm_from_gmm()
 
 

@@ -1,65 +1,70 @@
-"""Time- and temperature-driven variables.
+"""Tables that formulas call, and tables that follow a parameter such as the time."""
 
-Mirrors the pycanha-core C++ tests
-(test/unit/tmm/test_thermal_mathematical_model.cpp variable helpers and
-test/unit/parameters/test_variable.cpp "synchronizes time and time variables").
-"""
-
+import numpy as np
 import pytest
 
 import pycanha as pc
 
 
-def test_variable_helpers_add_query_remove() -> None:
-    tmm = pc.tmm.ThermalMathematicalModel("variable-helpers")
-    tmm.parameters.add_parameter("existing", 1.0)
-
-    tmm.add_time_variable("load", [0.0, 1.0], [10.0, 20.0])
-    assert tmm.has_time_variable("load")
-    assert tmm.get_time_variable("load").name == "load"
-
-    tmm.add_temperature_variable("kappa", [200.0, 300.0], [1.0, 2.0])
-    assert tmm.has_temperature_variable("kappa")
-
-    tmm.remove_time_variable("load")
-    tmm.remove_temperature_variable("kappa")
-    assert not tmm.has_time_variable("load")
-    assert not tmm.has_temperature_variable("kappa")
+def table(x: list[float], y: list[float]) -> pc.tmm.LookupTable1D:
+    return pc.tmm.LookupTable1D(np.array(x), np.array(y))
 
 
-def test_missing_variable_raises() -> None:
-    tmm = pc.tmm.ThermalMathematicalModel("m")
+def test_tables_add_query_remove() -> None:
+    parameters = pc.tmm.ThermalMathematicalModel("tables").parameters
+    parameters.add_parameter("existing", 1.0)
+
+    parameters.add_table("load", table([0.0, 1.0], [10.0, 20.0]), evaluated_at="time")
+    assert parameters.has_table("load")
+    assert parameters.table("load").name == "load"
+
+    parameters.add_table("kappa", table([200.0, 300.0], [1.0, 2.0]))
+    assert parameters.has_table("kappa")
+
+    parameters.remove_table("load")
+    parameters.remove_table("kappa")
+    assert not parameters.has_table("load")
+    assert not parameters.has_table("kappa")
+
+
+def test_missing_table_raises() -> None:
+    parameters = pc.tmm.ThermalMathematicalModel("m").parameters
     with pytest.raises(IndexError):
-        tmm.get_time_variable("missing")
-    with pytest.raises(IndexError):
-        tmm.get_temperature_variable("missing")
+        parameters.table("missing")
+    assert parameters.find_table("missing") is None
 
 
 def test_duplicate_and_clashing_names_raise() -> None:
-    tmm = pc.tmm.ThermalMathematicalModel("dup")
-    tmm.add_time_variable("schedule", [0.0, 1.0], [10.0, 20.0])
-    with pytest.raises(ValueError, match="already exists"):
-        tmm.add_time_variable("schedule", [0.0, 1.0], [30.0, 40.0])
+    parameters = pc.tmm.ThermalMathematicalModel("dup").parameters
+    parameters.add_table("schedule", table([0.0, 1.0], [10.0, 20.0]), evaluated_at="time")
+    with pytest.raises(ValueError, match="schedule"):
+        parameters.add_table("schedule", table([0.0, 1.0], [30.0, 40.0]), evaluated_at="time")
 
-    tmm.add_temperature_variable("kappa", [200.0, 300.0], [1.0, 2.0])
-    with pytest.raises(ValueError, match="already used"):
-        tmm.add_time_variable("kappa", [0.0, 1.0], [1.0, 2.0])
+    parameters.add_table("kappa", table([200.0, 300.0], [1.0, 2.0]))
+    with pytest.raises(ValueError, match="kappa"):
+        parameters.add_table("kappa", table([0.0, 1.0], [1.0, 2.0]), evaluated_at="time")
 
 
-def test_temperature_variable_evaluates() -> None:
+def test_a_formula_calls_a_table() -> None:
     tmm = pc.tmm.ThermalMathematicalModel("temp")
-    tmm.add_temperature_variable("kappa", [200.0, 300.0, 400.0], [2.0, 3.0, 4.0])
-    variable = tmm.get_temperature_variable("kappa")
-    assert variable.evaluate(350.0) == pytest.approx(3.5)
-    assert variable.lookup_table.size == 3
+    tmm.add_node(1)
+    tmm.nodes.set_T(1, 350.0)
+    tmm.parameters.add_table("kappa", table([200.0, 300.0, 400.0], [2.0, 3.0, 4.0]))
+    tmm.formulas.add_formula("QI1", "kappa(T1)")
+
+    tmm.formulas.apply_formulas()
+
+    assert tmm.nodes.get_qi(1) == pytest.approx(3.5)
 
 
-def test_time_and_variable_sync_before_formulas() -> None:
+def test_time_and_table_sync_before_formulas() -> None:
     tmm = pc.tmm.ThermalMathematicalModel("variable-model")
     tmm.add_node(1)
     tmm.nodes.set_qi(1, 0.0)
 
-    tmm.add_time_variable("load", [0.0, 5.0, 10.0], [0.0, 50.0, 100.0])
+    tmm.parameters.add_table(
+        "load", table([0.0, 5.0, 10.0], [0.0, 50.0, 100.0]), evaluated_at="time"
+    )
 
     formula = tmm.formulas.create_formula(tmm.entity("QI1"), "load + time")
     tmm.formulas.add_formula(formula)

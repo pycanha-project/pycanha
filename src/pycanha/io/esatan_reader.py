@@ -1179,11 +1179,10 @@ class ESATANReader:
         """Attach deferred NODE/CONDUCTOR formulas now the network is built.
 
         Each non-numeric expression is handed to the pycanha-core formula
-        engine via ``Formulas.create_formula(entity, expr)``, which parses it
-        and auto-builds the right formula:
+        engine via ``Formulas.create_formula(entity, expr)``, which parses it:
 
-        * parameter-only expressions (``k1*7.0+5.3``) -> ``ParameterFormula``
-        * expressions referencing model entities (``3.0*C25``) -> ``ExpressionFormula``
+        * expressions of parameters (``k1*7.0+5.3``) and of model entities
+          (``3.0*C25``) become an ``ExpressionFormula``
         * expressions with ESATAN intrinsics (``CNDFN1(...)``) are rejected
           with ``ValueError``; for now they are logged as warnings and left
           without a formula.
