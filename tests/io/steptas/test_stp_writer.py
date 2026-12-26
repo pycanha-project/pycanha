@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import GeometryItem, GeometryModel
 from pycanha.gmm.materials import BulkMaterial, Color, OpticalMaterial
@@ -239,7 +240,7 @@ def test_optical_values_survive_the_specularity_conversion(
         optical = before[name].thermal_mesh.side1_optical
         if optical is None or name in tools:
             continue
-        other = after[name].thermal_mesh.side1_optical
+        other = found(after[name].thermal_mesh.side1_optical)
         assert list(other.th_optical_properties) == pytest.approx(
             list(optical.th_optical_properties)
         ), name
@@ -459,10 +460,10 @@ def test_a_thickness_and_a_bulk_together_are_both_written(tmp_path: Path) -> Non
     back.io.read_steptas(target, on_diagnostic=quiet)
     plate = items(back)["PLATE"].thermal_mesh
     assert plate.side1_thick == pytest.approx(0.002)
-    assert plate.side1_material.name == "Alu"
-    assert plate.side1_material.density == pytest.approx(2700.0)
-    assert plate.side1_material.conductivity == pytest.approx(160.0)
-    assert plate.side1_material.specific_heat == pytest.approx(900.0)
+    assert found(plate.side1_material).name == "Alu"
+    assert found(plate.side1_material).density == pytest.approx(2700.0)
+    assert found(plate.side1_material).conductivity == pytest.approx(160.0)
+    assert found(plate.side1_material).specific_heat == pytest.approx(900.0)
 
 
 def test_one_name_carries_an_optical_and_a_bulk_at_once(tmp_path: Path) -> None:
@@ -479,8 +480,8 @@ def test_one_name_carries_an_optical_and_a_bulk_at_once(tmp_path: Path) -> None:
     back = GeometryModel("back")
     back.io.read_steptas(target, on_diagnostic=quiet)
     plate = items(back)["PLATE"].thermal_mesh
-    assert plate.side1_optical.name == "Skin"
-    assert plate.side1_material.density == pytest.approx(1000.0)
+    assert found(plate.side1_optical).name == "Skin"
+    assert found(plate.side1_material).density == pytest.approx(1000.0)
 
 
 def test_a_cube_used_as_geometry_has_no_surface_to_be_written_as(tmp_path: Path) -> None:

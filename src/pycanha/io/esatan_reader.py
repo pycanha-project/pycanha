@@ -28,7 +28,7 @@ from pycanha.io.esatan.preprocessor import (
 from pycanha.io.esatan.statement_translator import code_lines, count_statements, translate_block
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from pycanha.thermalmodel import ThermalModel
 
@@ -37,6 +37,9 @@ _KELVIN_OFFSET: Final[float] = 273.15
 _STEFAN_BOLTZMANN: Final[float] = 5.670374419e-8
 _ANALYSIS_GROUP: Final[str] = "AnalysisSet1"
 _DATA_GROUP: Final[str] = "DataGroup1"
+# Who made the nodes, values, conductors and formulas read from a file: a value
+# the user sets replaces them, and one that pycanha computes does not.
+_ORIGIN: Final = pcc.parameters.Origin.ESATAN_TMM_READER
 _NODE_ATTRIBUTE_INDICES: Final[dict[str, int]] = {
     "T": 0,
     "C": 1,
@@ -212,6 +215,15 @@ class _PendingFormula:
         return factory(network, self.node1)
 
 
+@dataclass(frozen=True)
+class _DeckNode:
+    """A node of ``$NODES`` with the attributes the deck gives a number for."""
+
+    number: int
+    node_type: pcc.NodeType
+    values: dict[str, float]
+
+
 class ESATANReader:
     """Read ESATAN results (``.tmd``) and analysis files (``.d``).
 
@@ -268,6 +280,8 @@ class ESATANReader:
         # Number of conductors of each pair declared more than once in the
         # current parse_conductors call, for its one summary record.
         self._parallel_counts: dict[tuple[str, int, int], int] = {}
+        # The pairs declared in the current parse_conductors call, in order.
+        self._declared_pairs: dict[tuple[str, int, int], None] = {}
         # Best-effort Python translation of the imperative blocks, keyed by
         # block keyword (e.g. "$INITIAL"); emitted to <basename>.py on request.
         self._translated_blocks: dict[str, list[str]] = {}
@@ -408,6 +422,7 @@ class ESATANReader:
                 np.ascontiguousarray(numbers[mask]),
                 node_type,
                 **{name: np.ascontiguousarray(column[mask]) for name, column in values.items()},
+                source=_ORIGIN,
             )
 
     def _add_tmd_couplings(
@@ -441,6 +456,7 @@ class ESATANReader:
             np.ascontiguousarray(node_numbers[pairs[:, 1]], dtype=np.int64),
             np.ascontiguousarray(values[valid_pair_mask], dtype=np.float64),
             pcc.tmm.CouplingMerge.SUM,
+            source=_ORIGIN,
         )
         return _parallel_counts(kind, node_numbers[pairs])
 
@@ -829,8 +845,19 @@ class ESATANReader:
         substitutions = self._effective_subs(subs)
         text = _apply_substitutions(text, substitutions)
 
+        deck_nodes: dict[int, _DeckNode] = {}
         for definition in _split_top_level(text, ";"):
-            self._parse_one_node(definition)
+            node = self._parse_one_node(definition)
+            if node is None:
+                continue
+            if node.number in deck_nodes:
+                log.warning(
+                    f"$NODES: node {node.number} is defined more than once; "
+                    "the first definition is kept"
+                )
+                continue
+            deck_nodes[node.number] = node
+        self._add_deck_nodes(deck_nodes.values())
         if self._kelvin_expressions:
             nodes = self._kelvin_expressions
             shown = ", ".join(map(str, nodes[:5])) + (", ..." if len(nodes) > 5 else "")
@@ -862,8 +889,10 @@ class ESATANReader:
         text = _apply_substitutions(text, substitutions)
 
         self._parallel_counts = {}
+        self._declared_pairs = {}
         for definition in _split_top_level(text, ";"):
             self._parse_one_conductor(definition, wanted)
+        self._add_deck_conductors()
         _log_parallel_conductors("$CONDUCTORS", self._parallel_counts)
 
     # ------------------------------------------- stubs for later phases
@@ -972,21 +1001,21 @@ class ESATANReader:
             result.append((type_name, text[start:end]))
         return result
 
-    def _parse_one_node(self, definition: str) -> None:
+    def _parse_one_node(self, definition: str) -> _DeckNode | None:
         text = definition.strip()
         if not text:
-            return
+            return None
         head_match = _NODE_HEAD_RE.match(text)
         if head_match is None:
             log.error(f"$NODES: cannot parse node head in {text!r}; skipping")
-            return
+            return None
         prefix = head_match.group(1).upper()
         if prefix == "X":
             log.error(
                 f"$NODES: inactive (X) nodes not supported yet; skipping {head_match.group(0)!r}. "
                 "# TODO: support inactive nodes."
             )
-            return
+            return None
         node_num = int(head_match.group(2))
 
         rest = text[head_match.end() :]
@@ -997,23 +1026,41 @@ class ESATANReader:
                 f"$NODES: submodel/supernode references not supported yet in {text!r}; "
                 "skipping. # TODO: support submodels."
             )
-            return
+            return None
 
-        node = pcc.tmm.Node(node_num)
-        if prefix == "B":
-            node.type = pcc.NodeType.BOUNDARY
-
+        values: dict[str, float] = {}
         for attr_name, expr in _node_entity_assignments(node_num, rest):
             if attr_name not in ESATAN_NODE_ATTRS:
                 continue
             python_attr = ESATAN_NODE_ATTRS[attr_name]
             value = self._resolve_node_attribute_value(node_num, attr_name, expr)
             if value is not None:
-                setattr(node, python_attr, value)
+                values[python_attr] = value
                 if attr_name == "T":
                     self._initial_temps[node_num] = value
 
-        self._tmm.add_node(node)
+        node_type = pcc.NodeType.BOUNDARY if prefix == "B" else pcc.NodeType.DIFFUSIVE
+        return _DeckNode(node_num, node_type, values)
+
+    def _add_deck_nodes(self, nodes: Iterable[_DeckNode]) -> None:
+        """Add the nodes of a deck, one bulk insertion per type and set of attributes.
+
+        An attribute the deck gives no number for is left out of the insertion,
+        so that it counts as a value nobody has given.
+        """
+        groups: dict[tuple[pcc.NodeType, tuple[str, ...]], list[_DeckNode]] = {}
+        for node in nodes:
+            groups.setdefault((node.node_type, tuple(sorted(node.values))), []).append(node)
+        for (node_type, names), members in groups.items():
+            self._tmm.add_nodes(
+                np.array([node.number for node in members], dtype=np.int64),
+                node_type,
+                **{
+                    name: np.array([node.values[name] for node in members], dtype=np.float64)
+                    for name in names
+                },
+                source=_ORIGIN,
+            )
 
     def _resolve_node_attribute_value(
         self,
@@ -1128,16 +1175,15 @@ class ESATANReader:
         is symbolic.
         """
         key = (kind, min(n1, n2), max(n1, n2))
+        self._declared_pairs[key] = None
         idx = self._conductor_formula_idx.get(key)
         if idx is not None or key in self._conductor_sums:
             self._parallel_counts[key] = self._parallel_counts.get(key, 1) + 1
 
         if value is not None:
-            total = self._conductor_sums.get(key, 0.0) + value
-            self._conductor_sums[key] = total
             # Also when the pair has a formula: the numeric sum stays as the
             # value if that formula cannot be created.
-            self._add_conductor_value(kind, n1, n2, total)
+            self._conductor_sums[key] = self._conductor_sums.get(key, 0.0) + value
             if idx is not None:
                 self._extend_pending_formula(idx, repr(value))
             return
@@ -1146,14 +1192,11 @@ class ESATANReader:
             self._extend_pending_formula(idx, clean_expr)
             return
 
-        # Symbolic: create the coupling with a placeholder value and defer the
-        # formula (the entity references this coupling, which must exist). The
-        # formula sets the whole value, so it carries the numeric conductors
-        # already declared for the pair.
+        # Symbolic: the formula is deferred, since its entity references the
+        # coupling, which must exist. It sets the whole value, so it carries the
+        # numeric conductors already declared for the pair.
         numeric = self._conductor_sums.get(key)
-        if numeric is None:
-            self._add_conductor_value(kind, n1, n2, 0.0)
-        else:
+        if numeric is not None:
             clean_expr = f"{numeric!r} + ({clean_expr})"
         self._conductor_formula_idx[key] = len(self._pending_formulas)
         self._pending_formulas.append(_PendingFormula(clean_expr, kind, n1, n2))
@@ -1163,29 +1206,37 @@ class ESATANReader:
         pending = self._pending_formulas[idx]
         self._pending_formulas[idx] = replace(pending, expr=f"({pending.expr}) + ({term})")
 
-    def _add_conductor_value(
-        self,
-        kind: str,
-        n1: int,
-        n2: int,
-        value: float,
-    ) -> None:
-        if kind == "GL":
-            self._tmm.conductive_couplings.add_coupling(n1, n2, value)
-        else:
-            self._tmm.radiative_couplings.add_coupling(n1, n2, value)
+    def _add_deck_conductors(self) -> None:
+        """Write the pairs declared in this block, one bulk insertion per kind.
+
+        The value is the sum of the pair's numeric conductors. A pair with only
+        symbolic ones gets 0, so that its formula has a coupling to write to.
+        """
+        for kind, couplings in (
+            ("GL", self._tmm.conductive_couplings),
+            ("GR", self._tmm.radiative_couplings),
+        ):
+            pairs = [key for key in self._declared_pairs if key[0] == kind]
+            if not pairs:
+                continue
+            couplings.add_couplings(
+                np.array([key[1] for key in pairs], dtype=np.int64),
+                np.array([key[2] for key in pairs], dtype=np.int64),
+                np.array([self._conductor_sums.get(key, 0.0) for key in pairs], dtype=np.float64),
+                pcc.tmm.CouplingMerge.OVERWRITE,
+                source=_ORIGIN,
+            )
 
     def _apply_pending_formulas(self) -> None:
         """Attach deferred NODE/CONDUCTOR formulas now the network is built.
 
-        Each non-numeric expression is handed to the pycanha-core formula
-        engine via ``Formulas.create_formula(entity, expr)``, which parses it:
+        The non-numeric expressions are handed to the pycanha-core formula
+        engine via ``Formulas.add_generated_formulas``, which parses them:
 
         * expressions of parameters (``k1*7.0+5.3``) and of model entities
           (``3.0*C25``) become an ``ExpressionFormula``
-        * expressions with ESATAN intrinsics (``CNDFN1(...)``) are rejected
-          with ``ValueError``; for now they are logged as warnings and left
-          without a formula.
+        * expressions with ESATAN intrinsics (``CNDFN1(...)``) are refused;
+          for now they are logged as warnings and left without a formula.
 
         # TODO: translate the still-unsupported intrinsic expressions
         # (``CNDFN1``/``NODFN1``/``INTRP1``/...) to a Python ``GeneralFormula``
@@ -1195,7 +1246,8 @@ class ESATANReader:
             return
         network = self._tmm.network
         formulas = self._tmm.formulas
-        attached = 0
+        generated: list[pcc.parameters.GeneratedFormula] = []
+        expressions: dict[str, str] = {}
         for pending in self._pending_formulas:
             try:
                 entity = pending.entity(network)
@@ -1205,21 +1257,20 @@ class ESATANReader:
                     f"{pending.expr!r} ({exc}); skipping"
                 )
                 continue
-            try:
-                formula = formulas.create_formula(
-                    entity, self._deck_temperatures(self._inline_node_attributes(pending.expr))
-                )
-            except (ValueError, RuntimeError) as exc:
-                log.warning(
-                    f"{pending.label} = {pending.expr!r}: cannot create formula "
-                    f"(likely an ESATAN intrinsic not yet supported: {exc}); "
-                    "no formula attached. # TODO: GeneralFormula (Python backend)."
-                )
-                continue
-            formulas.add_formula(formula)
-            attached += 1
+            expr = self._deck_temperatures(self._inline_node_attributes(pending.expr))
+            generated.append(pcc.parameters.GeneratedFormula(entity, expr))
+            expressions[entity.string_representation()] = pending.expr
 
-        if attached:
+        report = formulas.add_generated_formulas(_ORIGIN, generated)
+        for failed in report.failed:
+            target = failed.target.string_representation()
+            log.warning(
+                f"{target} = {expressions[target]!r}: cannot create formula "
+                f"(likely an ESATAN intrinsic not yet supported: {failed.message}); "
+                "no formula attached. # TODO: GeneralFormula (Python backend)."
+            )
+
+        if report.added or report.replaced:
             try:
                 formulas.apply_formulas()
             except Exception as exc:

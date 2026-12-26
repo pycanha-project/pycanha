@@ -15,6 +15,7 @@ import pycanha as pc
 from pycanha.plot.results import LIVE_CASE, RESULT_KEY
 from pycanha.plot.state import DEFAULT_COLOR_BY, PickerMode, Selection
 from pycanha.plot.window import ViewerWindow
+from tests.narrow import found
 
 from .test_results import CASE_NODES, CASE_TIMES, add_case, add_nodes, two_panel_model
 
@@ -155,7 +156,7 @@ def test_the_scale_is_spread_over_what_is_drawn(
     # panel 'b' and sits at 320 throughout.
     assert window.coloring().clim == (300.0, 320.0)
 
-    window.state.hide([solved.gmm.get_item("b").id])
+    window.state.hide([found(solved.gmm.get_item("b")).id])
     # Still the whole series, and now only the panel still on screen.
     assert window.coloring().clim == (300.0, 302.0)
 
@@ -163,7 +164,7 @@ def test_the_scale_is_spread_over_what_is_drawn(
     assert window.coloring().clim == (300.0, 320.0)
 
     # A single node that never moves leaves nothing to scale over.
-    window.state.hide([solved.gmm.get_item("a").id])
+    window.state.hide([found(solved.gmm.get_item("a")).id])
     assert window.coloring().clim is None
 
 
@@ -286,7 +287,7 @@ def test_the_live_case_has_no_history_to_plot(window: ViewerWindow) -> None:
 def test_the_context_menu_offers_a_history_only_when_there_is_one(
     window: ViewerWindow, solved: pc.ThermalModel
 ) -> None:
-    item = solved.gmm.get_item("a").id
+    item = found(solved.gmm.get_item("a")).id
     window.state.selection = Selection(item_id=item, face_id=0, node_number=100, cell=0)
     # The live case has one instant, so there is no history to draw.
     assert "Plot time history of node 100" not in dict(window.context_actions())
@@ -303,7 +304,7 @@ def test_item_granularity_has_no_one_node_to_plot(
 ) -> None:
     select_case(window, "hot case")
     window.state.selection = Selection(
-        item_id=solved.gmm.get_item("a").id, face_id=0, node_number=100, cell=0
+        item_id=found(solved.gmm.get_item("a")).id, face_id=0, node_number=100, cell=0
     )
     assert "Plot time history of node 100" in dict(window.context_actions())
 

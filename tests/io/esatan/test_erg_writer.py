@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import (
     ActiveSide,
@@ -364,7 +365,7 @@ def test_a_prism_cutter_removes_the_same_material_after_a_round_trip(tmp_path: P
     tool = cut.cutters[0]
     assert isinstance(tool.primitive, pcc.gmm.TriangularPrism)
 
-    before = float(mesh_ops.compute_areas(first.get_cut_group("X").mesh).sum())
+    before = float(mesh_ops.compute_areas(found(first.get_cut_group("X")).mesh).sum())
     after = float(mesh_ops.compute_areas(cut.mesh).sum())
     assert before == pytest.approx(4.0 * 4.0 - 0.5 * 2.0 * 2.0)
     assert after == pytest.approx(before, rel=FORMAT_PRECISION)
@@ -460,8 +461,8 @@ def test_a_dual_composition_keeps_the_two_sides_apart(tmp_path: Path) -> None:
     _, second = round_trip(tmp_path, body)
     mesh = items(second)["R"].thermal_mesh
     assert (mesh.side1_thick, mesh.side2_thick) == pytest.approx((0.001, 0.003))
-    assert mesh.side1_material.name == "Alu"
-    assert mesh.side2_material.name == "Steel"
+    assert found(mesh.side1_material).name == "Alu"
+    assert found(mesh.side2_material).name == "Steel"
 
 
 def test_a_single_thickness_survives_being_halved_and_put_back(tmp_path: Path) -> None:

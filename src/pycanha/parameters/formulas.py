@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import weakref
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 
@@ -11,6 +11,25 @@ from .formula import GeneralFormula
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+class _ModelFunction:
+    """What the core runs for a general formula: a function that takes the model."""
+
+    def __init__(
+        self, formulas: Formulas, update: Callable[[Any], float], name: str | None
+    ) -> None:
+        # Weak: the formulas own this object.
+        self._formulas = weakref.ref(formulas)
+        self._update = update
+        self.name = name
+
+    def __call__(self) -> float:
+        formulas = self._formulas()
+        if formulas is None:
+            msg = "the formulas no longer exist"
+            raise RuntimeError(msg)
+        return float(self._update(formulas._get_context()))
 
 
 class Formulas(pcc.parameters.Formulas):
@@ -31,7 +50,6 @@ class Formulas(pcc.parameters.Formulas):
         else:
             super().__init__(network, parameters)
 
-        self._general_formulas: list[GeneralFormula] = []
         self._context: weakref.ref[object] | None = None
 
     def _bind_model(self, context: object) -> None:
@@ -47,33 +65,31 @@ class Formulas(pcc.parameters.Formulas):
 
     @property
     def general_formulas(self) -> list[GeneralFormula]:
-        return [formula for formula in self._general_formulas if formula.entity in self]
+        """The general formulas, in the order they run. The objects are new each time."""
+        # Read from the core instead of being kept here: an entity keeps its
+        # model alive where the garbage collector cannot see it, so a list of
+        # them inside the model would never let it go.
+        return [
+            GeneralFormula(formula.entity, name=formula.function.name)
+            for formula in self.formulas
+            if isinstance(formula, pcc.parameters.CallableFormula)
+            and isinstance(formula.function, _ModelFunction)
+        ]
 
     def add_general_formula(
         self,
         entity: pcc.parameters.Entity | str,
         *,
-        update: Callable[[object], float],
+        update: Callable[[Any], float],
         initial_value: float = 0.0,
         name: str | None = None,
     ) -> GeneralFormula:
         """Add a formula that writes to ``entity`` what ``update(model)`` returns."""
-        formulas = weakref.ref(self)
-
-        def run() -> float:
-            owner = formulas()
-            if owner is None:
-                msg = "the formulas no longer exist"
-                raise RuntimeError(msg)
-            return float(update(owner._get_context()))
-
-        self.add_callable_formula(entity, run)
+        self.add_callable_formula(entity, _ModelFunction(self, update, name))
         formula = self.find(entity)
         if formula is None:
             msg = f"the formula of {entity} was not added"
             raise RuntimeError(msg)
         target = formula.entity
         target.set_value(float(initial_value))
-        general_formula = GeneralFormula(self, target, name=name)
-        self._general_formulas = [*self.general_formulas, general_formula]
-        return general_formula
+        return GeneralFormula(target, name=name)

@@ -14,6 +14,7 @@ from pycanha.plot.properties import (
     face_properties,
     optical_properties,
 )
+from tests.narrow import found
 
 
 def _two_item_model() -> pc.ThermalModel:
@@ -69,7 +70,7 @@ def properties(model: gmm.GeometryModel) -> dict:
 
 def _faces_of(model: gmm.GeometryModel, name: str) -> slice:
     """Every face of item ``name``, both sides."""
-    item_id = model.get_item(name).id
+    item_id = found(model.get_item(name)).id
     for geometry_id, first, last in model.mesh.primitives:
         if geometry_id == item_id:
             return slice(int(first), int(last) + 2)
@@ -122,7 +123,7 @@ def test_item_property_tells_apart_items_that_share_node_numbers(
     model: gmm.GeometryModel, properties: dict
 ) -> None:
     item = properties["item"]
-    left, right = (model.get_item(name).id for name in ("left", "right"))
+    left, right = (found(model.get_item(name)).id for name in ("left", "right"))
 
     assert np.all(item.values[_faces_of(model, "left")] == left)
     assert np.all(item.values[_faces_of(model, "right")] == right)

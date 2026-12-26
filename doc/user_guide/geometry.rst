@@ -140,17 +140,29 @@ moves its whole content.
 Cutting
 -------
 
-The ``-`` operator cuts a geometry with one or more closed solids. Chaining
-``-`` adds more cutters. The result is a
-:class:`~pycanha.gmm.GeometryGroupCutted`:
+The ``-`` operator removes the part of a geometry inside a closed solid. The
+``&`` operator keeps only that part. The result is a
+:class:`~pycanha.gmm.GeometryGroupCutted`, and chaining the operators adds more
+cutters to it:
 
 .. code-block:: python
 
-   cut = plate_item - gmm.Cube(...) - gmm.Cylinder(...)
+   hole = gmm.GeometryItem("hole", gmm.Cylinder(...), gmm.ThermalMesh())
+   rim = gmm.GeometryItem("rim", gmm.Cylinder(...), gmm.ThermalMesh())
+
+   drilled = plate_item - hole
+   ring = other_plate_item - inner_hole & rim
+
+What is left is outside every ``-`` cutter and inside every ``&`` cutter,
+whatever their order. ``&`` has a lower precedence than ``+`` and ``-``:
+``a + b & c`` is ``(a + b) & c``.
+
+:meth:`~pycanha.gmm.GeometryGroupCutted.cut_with` adds a cutter to an existing
+cut group, with a :class:`~pycanha_core.gmm.CutSense`.
 
 Valid cutters are the closed solids: :class:`~pycanha.gmm.Cube`,
-:class:`~pycanha.gmm.Cylinder`, :class:`~pycanha.gmm.Sphere` and
-:class:`~pycanha.gmm.Cone`.
+:class:`~pycanha.gmm.TriangularPrism`, and a :class:`~pycanha.gmm.Cylinder`,
+:class:`~pycanha.gmm.Cone` or :class:`~pycanha.gmm.Sphere` of a full turn.
 
 The ``+`` operator groups geometries. It is aggregation, not a union.
 

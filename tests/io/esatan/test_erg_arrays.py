@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import GeometryModel
 
@@ -45,7 +46,7 @@ def corners(model: GeometryModel, name: str = "T") -> list[np.ndarray]:
     itself part of what is asserted: a corner taken from an array has to reach
     the same primitive a literal one would.
     """
-    primitive = model.get_item(name).primitive
+    primitive = found(model.get_item(name)).primitive
     assert isinstance(primitive, pcc.gmm.Triangle), name
     return [np.asarray(primitive.p1), np.asarray(primitive.p2), np.asarray(primitive.p3)]
 

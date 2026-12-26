@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pycanha_core as pcc
 import pytest
 
 import pycanha as pc
@@ -145,14 +144,8 @@ def test_a_report_becomes_diagnostics_in_the_shared_vocabulary() -> None:
 
 def test_every_diagnostic_code_has_a_severity() -> None:
     """A code the core adds must be classified rather than silently defaulted."""
-    unclassified = [
-        name
-        for name in dir(pcc.conduction.DiagnosticCode)
-        if not name.startswith("_")
-        # The enum type carries its members plus the machinery every enum has.
-        and isinstance(getattr(pcc.conduction.DiagnosticCode, name), pcc.conduction.DiagnosticCode)
-        and name not in pc.conduction._SEVERITIES
-    ]
+    names = [pc.conduction.diagnostic_code_name(code) for code in pc.conduction.DiagnosticCode]
+    unclassified = [name for name in names if name not in pc.conduction._SEVERITIES]
     assert not unclassified, f"conduction codes with no severity: {unclassified}"
 
 

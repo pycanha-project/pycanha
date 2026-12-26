@@ -24,6 +24,7 @@ import math
 from pathlib import Path
 
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import GeometryItem, GeometryModel
 from pycanha.gmm.mesh import ops as mesh_ops
@@ -256,5 +257,5 @@ def test_a_planar_cut_takes_away_the_same_side_either_way(
 ) -> None:
     """The side a cut removes is spelt differently in each format; both must mean it."""
     for model in whole_models:
-        kept = float(mesh_ops.compute_areas(model.get_cut_group(name).mesh).sum())
+        kept = float(mesh_ops.compute_areas(found(model.get_cut_group(name)).mesh).sum())
         assert kept == pytest.approx(area, rel=1e-9), model.name

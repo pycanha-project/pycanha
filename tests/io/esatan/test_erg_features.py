@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import (
     ActiveSide,
@@ -571,7 +572,7 @@ def test_a_half_space_cuts_away_one_side_of_its_plane(
         tmp_path, HALF_SPACE_CUT.replace("sense = -1", sense), "KEEPER + HALVED"
     )
     assert not diagnostics.codes()
-    cut = model.get_cut_group("HALVED")
+    cut = found(model.get_cut_group("HALVED"))
     # A spherical cap of height h on a sphere of radius R has area 2 pi R h.
     area = float(mesh_ops.compute_areas(cut.mesh).sum())
     assert area == pytest.approx(2 * math.pi * 0.2 * kept_height, rel=1e-3)
@@ -588,7 +589,7 @@ def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -
     assert refusals[0].severity.value == "error"
     assert "KEEP_CUTTER" in refusals[0].message
     # The 0.4 x 0.4 target survives, uncut and undrilled.
-    assert model.get_item("KEPT_TARGET").primitive.surface_area() == pytest.approx(0.16)
+    assert found(model.get_item("KEPT_TARGET")).primitive.surface_area() == pytest.approx(0.16)
     assert not [
         child for child in model.children_recursive() if isinstance(child, GeometryGroupCutted)
     ]
@@ -610,7 +611,7 @@ def test_a_removed_face_is_an_error_because_the_area_is_wrong(tmp_path: Path) ->
     assert len(edits) == 1
     assert edits[0].severity.value == "error"
     # The whole 0.4 x 0.4 rectangle is still there, which is what the error says.
-    assert model.get_item("HOLED").primitive.surface_area() == pytest.approx(0.16)
+    assert found(model.get_item("HOLED")).primitive.surface_area() == pytest.approx(0.16)
 
 
 def test_the_corpus_drops_no_geometry_at_all(corpus: tuple) -> None:

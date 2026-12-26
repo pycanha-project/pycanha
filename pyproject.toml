@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pycanha"
-version = "0.24.0"
+version = "0.25.0"
 description = "Thermal analysis Python package built on pycanha-core"
 readme = "README.md"
 license = "MIT"
@@ -27,7 +27,7 @@ dependencies = [
     "lark>=1.1",
     "matplotlib>=3.10.8",
     "numpy>=2.0",
-    "pycanha-core==0.24.0",
+    "pycanha-core==0.25.0",
     # Qt for the interactive viewer (``pycanha.plot``). Essentials rather than the
     # ``PySide6`` meta-package: it carries QtCore/QtGui/QtWidgets - all that pyvistaqt,
     # matplotlib's QtAgg backend and the viewer import - while the meta-package also
@@ -205,13 +205,6 @@ ignore_missing_imports = true
 
 [tool.pyright]
 include = ["src", "tests"]
-# Test files that still have pre-existing type errors. This list is a ratchet:
-# every test file not named here is checked, so new breakage cannot land.
-# Remove entries as they are fixed; do not add new ones.
-exclude = [
-    # Needs the same accessor-narrowing on ThermalMathematicalModel.formulas.
-    "tests/tmm/test_thermal_model.py",
-]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
 reportMissingImports = "error"
@@ -223,6 +216,8 @@ reportMissingTypeStubs = false
 # trigger the error inside a `with pytest.raises(...)` block.
 [[tool.pyright.executionEnvironments]]
 root = "tests"
+# For ``tests.narrow``.
+extraPaths = ["."]
 reportPrivateUsage = "none"
 reportUnusedExpression = "none"
 

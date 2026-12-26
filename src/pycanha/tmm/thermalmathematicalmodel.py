@@ -71,6 +71,17 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         self._root_model: object = self
         self._formulas._bind_model(self)
 
+    # The compiled base declares these as returning the pycanha-core classes.
+    # They are the objects handed to its constructor, so a caller always gets
+    # the pycanha subclass.
+    @property
+    def parameters(self) -> Parameters:
+        return self._parameters
+
+    @property
+    def formulas(self) -> Formulas:
+        return self._formulas
+
     def _set_root_model(self, root_model: object) -> None:
         self._root_model = root_model
         self._formulas._bind_model(root_model)

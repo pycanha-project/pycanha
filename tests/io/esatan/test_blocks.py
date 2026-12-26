@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from tests.narrow import found
 
 import pycanha as pc
 from pycanha.io.esatan.errors import EsatanParseError
@@ -277,7 +278,7 @@ class TestParseConductors:
         # attached yet and the coupling holds its placeholder value.
         assert len(list(reader._tmm.formulas.formulas)) == 0
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 0.0
-        # Once applied, a ParameterFormula is attached and propagated.
+        # Once applied, the formula is attached and propagated.
         reader._apply_pending_formulas()
         assert len(list(reader._tmm.formulas.formulas)) == 1
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(2.0)
@@ -339,6 +340,55 @@ class TestParseConductors:
         reader.parse_conductors("GL(1, 2) = A1 * 2.0;\n")
         reader._apply_pending_formulas()
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(6.0)
+
+
+# ------------------------------------------------------- who wrote the model
+
+
+class TestSignedAsReadFromAFile:
+    DECK = (
+        "$MODEL SIGNED\n$NODES\nD1, T = 20.0, C = 5.0;\nD2, C = K1;\nB3, T = 10.0;\n"
+        "$CONSTANTS\n$REAL\nK1 = 2.0;\n"
+        "$CONDUCTORS\nGL(1,2) = 3.0;\nGL(2,3) = K1 * 2.0;\nGR(1,3) = 0.5;\n$ENDMODEL\n"
+    )
+
+    def _read(self, tmp_path: Path, reader: ESATANReader) -> pc.tmm.ThermalMathematicalModel:
+        path = tmp_path / "signed.d"
+        path.write_text(self.DECK, encoding="utf-8")
+        reader.parse_analysis_file(path)
+        return cast("pc.tmm.ThermalMathematicalModel", reader._tmm)
+
+    def test_nodes_conductors_and_formulas(self, tmp_path: Path, reader: ESATANReader) -> None:
+        tmm = self._read(tmp_path, reader)
+        origin = pc.parameters.Origin
+        attribute = pc.tmm.NodeAttribute
+        for number in (1, 2, 3):
+            owners = found(tmm.nodes.owners(number))
+            assert owners.file
+            assert not owners.user
+        assert tmm.nodes.source(1, attribute.T) is origin.ESATAN_TMM_READER
+        # What the deck does not give is nobody's.
+        assert tmm.nodes.source(1, attribute.QI) is origin.NONE
+        assert tmm.nodes.source(2, attribute.T) is origin.NONE
+        assert tmm.conductive_couplings.source(1, 2) is origin.ESATAN_TMM_READER
+        assert tmm.radiative_couplings.source(1, 3) is origin.ESATAN_TMM_READER
+        assert {formula.origin for formula in tmm.formulas.formulas} == {origin.ESATAN_TMM_READER}
+        assert tmm.nodes.get_C(2) == pytest.approx(2.0)
+        assert tmm.conductive_couplings.get_coupling_value(2, 3) == pytest.approx(4.0)
+
+    def test_a_value_the_user_set_before_stays(self, reader: ESATANReader) -> None:
+        for number in (1, 2):
+            reader._tmm.add_node(number)
+        reader._tmm.add_conductive_coupling(1, 2, 7.0)
+        reader.parse_conductors("GL(1,2) = 3.0;\n")
+        assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 7.0
+
+    def test_a_node_defined_twice_keeps_the_first(self, reader: ESATANReader) -> None:
+        pc.log.clear_records()
+        reader.parse_nodes("D1, T = 20.0;\nD1, T = 30.0;\nD2, T = 40.0;\n")
+        assert reader._tmm.nodes.num_nodes == 2
+        assert reader._tmm.nodes.get_T(1) == pytest.approx(293.15)
+        assert any("node 1 is defined more than once" in m for m in _messages(pc.LogLevel.WARN))
 
 
 # ------------------------------------------------ intrinsics rejected for now

@@ -112,8 +112,9 @@ _SEVERITIES: dict[str, Severity] = {
 def diagnostics(report: TmmBuildReport) -> list[Diagnostic]:
     """A build report's diagnostics in the form the file readers produce.
 
-    The code is the :class:`DiagnosticCode` member's own name, so it stays
-    stable and greppable the way the reader codes are, and the geometry the
+    The code is the name :func:`diagnostic_code_name` gives, such as
+    ``CutFacePairs``, so it stays stable and greppable the way the reader codes
+    are, and the geometry the
     builder was working on becomes the diagnostic's ``source``.
     """
     core = import_module("pycanha_core").conduction

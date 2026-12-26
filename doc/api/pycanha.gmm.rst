@@ -124,6 +124,8 @@ Thermal mesh helpers
 
 .. autofunction:: active_sides
 
+.. autofunction:: active_side_includes
+
 .. autofunction:: with_side
 
 Import and export

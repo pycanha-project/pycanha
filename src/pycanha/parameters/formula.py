@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pycanha_core as pcc
-
-if TYPE_CHECKING:
-    from .formulas import Formulas
 
 # These add nothing on top of the pycanha-core versions, so they are
 # re-exported rather than subclassed: an object handed back by the core is then
@@ -42,11 +37,9 @@ class GeneralFormula:
 
     def __init__(
         self,
-        formulas: Formulas,
         entity: pcc.parameters.Entity,
         name: str | None = None,
     ) -> None:
-        self._formulas = formulas
         self._entity = entity
         self.name = name if name is not None else entity.string_representation()
 

@@ -1,4 +1,4 @@
-"""Object-centric scene tree with Python ``+`` / ``-`` composition sugar.
+"""Object-centric scene tree with Python ``+`` / ``-`` / ``&`` composition sugar.
 
 ``GeometryItem`` / ``GeometryGroup`` / ``GeometryGroupCutted`` subclass their
 pycanha-core counterparts and add operator overloads:
@@ -9,6 +9,10 @@ pycanha-core counterparts and add operator overloads:
   appends further cutters to the same cut group. That flattening is sugar, not
   a requirement: since core 0.20 a cut group may itself be cut, so
   ``(a - c1) - c2`` is a legal nested pair and resolves the same way.
+* ``target & cutter`` -> the same with a cutter that keeps what it encloses
+  (``CutSense.KEEP_INSIDE``). ``-`` and ``&`` chain on one cut group. Python
+  gives ``&`` a lower precedence than ``+`` and ``-``, so ``a + b & c`` is
+  ``(a + b) & c``.
 
 Only ``GeometryItem`` whose primitive is a closed solid (Sphere, Cylinder, Cone,
 Cube, TriangularPrism) may be a cutter; this is enforced by the C++ side.
@@ -39,11 +43,15 @@ def _union(left: pcc.gmm.Geometry, right: pcc.gmm.Geometry) -> GeometryGroup:
     return group
 
 
-def _cut(target: pcc.gmm.Geometry, cutter: pcc.gmm.GeometryItem) -> GeometryGroupCutted:
+def _cut(
+    target: pcc.gmm.Geometry,
+    cutter: pcc.gmm.GeometryItem,
+    sense: pcc.gmm.CutSense = pcc.gmm.CutSense.KEEP_OUTSIDE,
+) -> GeometryGroupCutted:
     if isinstance(target, GeometryGroupCutted):
-        target.cut_with(cutter)
+        target.cut_with(cutter, sense)
         return target
-    cut: GeometryGroupCutted = GeometryGroupCutted("", [target], [cutter])
+    cut: GeometryGroupCutted = GeometryGroupCutted("", [target], [cutter], cut_senses=[sense])
     return cut
 
 
@@ -60,6 +68,11 @@ class GeometryItem(pcc.gmm.GeometryItem):
             return NotImplemented
         return _cut(self, other)
 
+    def __and__(self, other: object) -> GeometryGroupCutted | NotImplementedType:
+        if not isinstance(other, pcc.gmm.GeometryItem):
+            return NotImplemented
+        return _cut(self, other, pcc.gmm.CutSense.KEEP_INSIDE)
+
 
 class GeometryGroup(pcc.gmm.GeometryGroup):
     """A transform applied to a collection of child geometries."""
@@ -74,9 +87,18 @@ class GeometryGroup(pcc.gmm.GeometryGroup):
             return NotImplemented
         return _cut(self, other)
 
+    def __and__(self, other: object) -> GeometryGroupCutted | NotImplementedType:
+        if not isinstance(other, pcc.gmm.GeometryItem):
+            return NotImplemented
+        return _cut(self, other, pcc.gmm.CutSense.KEEP_INSIDE)
+
 
 class GeometryGroupCutted(pcc.gmm.GeometryGroupCutted):
-    """Boolean-subtract group: targets cut by the union of all cutters."""
+    """Cut group: targets cut by closed solids.
+
+    What is left of a target is outside every cutter that makes a hole and
+    inside every cutter that keeps what it encloses.
+    """
 
     def __add__(self, other: object) -> GeometryGroup | NotImplementedType:
         if not isinstance(other, pcc.gmm.Geometry):
@@ -87,3 +109,8 @@ class GeometryGroupCutted(pcc.gmm.GeometryGroupCutted):
         if not isinstance(other, pcc.gmm.GeometryItem):
             return NotImplemented
         return _cut(self, other)
+
+    def __and__(self, other: object) -> GeometryGroupCutted | NotImplementedType:
+        if not isinstance(other, pcc.gmm.GeometryItem):
+            return NotImplemented
+        return _cut(self, other, pcc.gmm.CutSense.KEEP_INSIDE)

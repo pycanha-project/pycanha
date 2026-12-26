@@ -20,13 +20,15 @@ Concepts
    value.
 
 **Formula**
-   A rule that writes into an entity when ``apply_formulas()`` is called.
+   A rule that gives the value of an entity: an expression, a number or a Python
+   function.
 
-.. important::
+.. note::
 
-   Formulas are not applied automatically. Call
+   A solver applies the formulas: ``initialize()`` compiles them and ``solve()``
+   evaluates them before every linear solve. Call
    ``tmm.formulas.apply_formulas()`` to propagate a parameter change into the
-   model before solving.
+   model without solving.
 
 Creating entities
 -----------------
@@ -61,6 +63,10 @@ Linking parameters to entities
    tmm.parameters.add_parameter("k", 1.0)
    tmm.formulas.add_formula("GL(1,2)", "k")
 
+The second argument is an expression, which can also read entities:
+``"2.0*k + 0.1*T1"``. An entity has one formula at most. ``add_formula`` raises
+``ValueError`` when it already has one, and ``remove_formula`` removes it.
+
 Sweeping a parameter
 --------------------
 
@@ -76,7 +82,6 @@ Sweeping a parameter
 
    for k in k_values:
        tmm.parameters.set_parameter("k", k)
-       tmm.formulas.apply_formulas()
        solver.solve()
        temperatures.append(tmm.nodes.get_T(1))
 
@@ -85,15 +90,51 @@ Sweeping a parameter
 Fixed values
 ------------
 
-:class:`~pycanha.parameters.ValueFormula` keeps a value inside the formula
-object instead of taking it from a parameter. Use it to hold an entity at a
-constant that is changed from code:
+A number in place of the expression holds an entity at a constant:
 
 .. code-block:: python
 
-   from pycanha.parameters import ValueFormula
+   tmm.formulas.add_formula("QI1", 42.0)
 
-   vf = ValueFormula(tmm.entity("QI1"))
-   vf.set_value(42.0)
-   tmm.formulas.add_formula(vf)
-   tmm.formulas.apply_formulas()
+Tables
+------
+
+A table is a function of one variable given by its points. Formulas call it by
+its name, with any expression as its argument:
+
+.. code-block:: python
+
+   # Conductivity [W/(m K)] against temperature [K]
+   tmm.parameters.add_table("k_al", [200.0, 300.0, 400.0], [150.0, 165.0, 172.0])
+   tmm.formulas.add_formula("GL(1,2)", "0.02 * k_al((T1 + T2) / 2)")
+
+With ``evaluated_at="time"`` the table is looked up at the simulation time, and
+formulas read its value as a parameter:
+
+.. code-block:: python
+
+   tmm.parameters.add_table("dissipation", [0.0, 3600.0], [0.0, 50.0], evaluated_at="time")
+   tmm.formulas.add_formula("QI1", "dissipation")
+
+``interpolation`` and ``extrapolation`` choose how a table goes between its
+points and beyond them. By default it is linear between them and keeps the end
+values outside.
+
+Python functions
+----------------
+
+``add_general_formula`` writes what a Python function returns. The function takes
+the model:
+
+.. code-block:: python
+
+   def heater(model):
+       return 10.0 if model.tmm.nodes.get_T(1) < 293.15 else 0.0
+
+   tmm.formulas.add_general_formula("QI1", update=heater)
+
+Order
+-----
+
+Formulas run in the order they were added. A formula that reads an entity written
+by a later formula reads its previous value. ``move_formula`` and ``move_formula_to_end`` change the order.

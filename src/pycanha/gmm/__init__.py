@@ -37,7 +37,14 @@ from .primitives import (
     TriangularPrism,
 )
 from .scene import Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
-from .thermalmesh import ActiveSide, ThermalMesh, active_side, active_sides, with_side
+from .thermalmesh import (
+    ActiveSide,
+    ThermalMesh,
+    active_side,
+    active_side_includes,
+    active_sides,
+    with_side,
+)
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
 
@@ -47,7 +54,7 @@ from .trimesh import TriMeshD, TriMeshF
 #: Meshing tolerances (chordal deviation).
 MeshOptions = pcc.gmm.MeshOptions
 
-#: What a cutter removes: the part outside or the part inside it.
+#: What a cutter keeps of the geometry it cuts: the part outside or inside it.
 CutSense = pcc.gmm.CutSense
 
 #: Meshes a single primitive against a ThermalMesh into a TriMeshD.
@@ -94,6 +101,7 @@ __all__ = [
     "TriangularPrism",
     "UvMesher",
     "active_side",
+    "active_side_includes",
     "active_sides",
     "face_pair_geometry",
     "is_closed_solid",

@@ -4,6 +4,7 @@ from typing import Any
 import h5py
 import numpy as np
 import pytest
+from tests.narrow import found
 
 import pycanha as pc
 
@@ -22,6 +23,22 @@ def test_esatan_reader_populates_model(engine: str) -> None:
     assert tmm.nodes.num_diff_nodes == 100
     assert tmm.nodes.num_bound_nodes == 2
     assert tmm.nodes.get_T(1000) == pytest.approx(263.15)
+
+
+@pytest.mark.parametrize("engine", ["cpp", "python"])
+def test_what_a_tmd_gives_is_signed_as_read_from_a_file(engine: str) -> None:
+    tmm = pc.ThermalModel("signed").tmm
+    pc.io.ESATANReader(tmm).read_tmd(str(FIXTURE), engine=engine, verbose=False)
+
+    reader = pc.parameters.Origin.ESATAN_TMM_READER
+    assert tmm.nodes.source(1000, pc.tmm.NodeAttribute.T) is reader
+    owners = found(tmm.nodes.owners(1000))
+    assert owners.file
+    assert not owners.user
+    for couplings in (tmm.conductive_couplings, tmm.radiative_couplings):
+        arrays = couplings.to_arrays()
+        pair = int(arrays[0][0]), int(arrays[1][0])
+        assert couplings.source(*pair) is reader
 
 
 def test_esatan_reader_rejects_unknown_engine() -> None:
