@@ -52,11 +52,11 @@ def safe_arithmetic(
 
     ``parameters`` maps name -> float value.  Any name not present raises
     :class:`SafeEvalError`.  Function calls, attribute access and other
-    non-arithmetic syntax are rejected.
+    non-arithmetic syntax are rejected.  ``text`` may run over several lines.
     """
     params = parameters or {}
     try:
-        tree = ast.parse(text, mode="eval")
+        tree = ast.parse(" ".join(text.split()), mode="eval")
     except SyntaxError as exc:
         msg = f"could not parse arithmetic expression {text!r}: {exc}"
         raise SafeEvalError(msg) from exc
