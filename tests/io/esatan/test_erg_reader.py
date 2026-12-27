@@ -442,7 +442,7 @@ def test_combination_builds_a_group(tmp_path: Path) -> None:
 
 
 def test_cut_with_sense_minus_one_builds_a_cut_group(tmp_path: Path) -> None:
-    model, diagnostics = build(
+    model, _ = build(
         tmp_path,
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
         "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmax = 1.0, sense = -1);\n"
@@ -452,7 +452,7 @@ def test_cut_with_sense_minus_one_builds_a_cut_group(tmp_path: Path) -> None:
     assert isinstance(cut, GeometryGroupCutted)
     assert [target.name for target in cut.targets] == ["P"]
     assert [cutter.name for cutter in cut.cutters] == ["C"]
-    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+    assert cut.cut_senses == [pcc.gmm.CutSense.KEEP_OUTSIDE]
 
 
 MIXED_COMPOSITION = """
@@ -564,17 +564,6 @@ def test_a_chained_cut_nests_and_meshes(tmp_path: Path) -> None:
     area = float(mesh_ops.compute_areas(outer.mesh).sum())
     assert area == pytest.approx(4.0 * 4.0 - 2 * math.pi * 0.5**2, rel=1e-3)
     assert "ERG_CUT_TARGET_NOT_ITEM" not in diagnostics.codes()
-
-
-def test_default_cutter_sense_is_reported_and_skipped(tmp_path: Path) -> None:
-    """sense = +1 keeps what the cutter encloses, which has no equivalent here."""
-    _, diagnostics = build(
-        tmp_path,
-        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
-        "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmax = 1.0);\n"
-        "GEOMETRY X;\nX = P - C;",
-    )
-    assert "ERG_CUTTER_SENSE" in diagnostics.codes()
 
 
 def test_a_skipped_primitive_does_not_take_its_siblings_with_it(tmp_path: Path) -> None:
@@ -1524,7 +1513,7 @@ def test_a_flat_cutter_cuts_away_one_side_of_its_plane(
         tmp_path, _PLATE_1M + _WALL.format(sense=sense) + "GEOMETRY X;\nX = P - K;"
     )
     assert _cut_area(model) == pytest.approx(left)
-    assert not {"ERG_CUTTER_SENSE", "ERG_CUTTER_NOT_SOLID"} & diagnostics.codes()
+    assert "ERG_CUTTER_NOT_SOLID" not in diagnostics.codes()
 
 
 def test_a_flat_cutter_is_moved_with_its_plane(tmp_path: Path) -> None:
@@ -2067,15 +2056,6 @@ def test_per_direction_steps_that_one_step_reproduces_are_kept(tmp_path: Path) -
     assert _numbers(model, "C") == [300, 304, 308]
     assert _numbers(model, "D") == [400, 401, 402, 403]
     assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
-
-
-def test_per_direction_steps_no_single_step_gives_are_reported(tmp_path: Path) -> None:
-    model, diagnostics = build(
-        tmp_path, _grid("A", 2, 3, ", nbase1 = 1000, ndelta1_1 = 1, ndelta1_2 = 10")
-    )
-    (note,) = [d for d in diagnostics.items if d.code == "ERG_PER_DIRECTION_NDELTA"]
-    assert "2 x 3" in note.message
-    assert _numbers(model, "A")[:2] == [1000, 1001]
 
 
 def _faces(name: str, face: int, base: int) -> str:

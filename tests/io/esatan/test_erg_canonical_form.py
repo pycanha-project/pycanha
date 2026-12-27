@@ -67,13 +67,7 @@ UNMODELLED = {
 
 #: The surface whose mesh the writer says in fewer words, and what it says.
 #:
-#: The corpus spells this one as explicit cut positions that happen to divide
-#: the range evenly.  Reading keeps the cuts; writing recognises them as uniform
-#: and says so.  Not a gap and not something to close -- the same mesh, stated
-#: the shorter way -- but it has to stay a *recognition* rather than a writer
-#: that has forgotten how to say positions at all, which the surface below
-#: proves it has not.
-UNIFORM_POSITIONS = "SCS_RECT"
+#: A surface whose cut positions are uneven, so it has no shorter form.
 KEPT_POSITIONS = "BANK_POSITIONS"
 
 #: Attributes the corpus states in a spelling this comparison cannot see.
@@ -120,7 +114,7 @@ def test_the_corpus_parses_as_a_list_of_calls(source: dict[str, list[str]]) -> N
 def test_the_same_primitives_are_written(
     written: dict[str, list[str]], source: dict[str, list[str]]
 ) -> None:
-    """A box and a prism are several surfaces here, so they are named apart."""
+    """What is several surfaces here -- a box, a prism, a split shell -- is named apart."""
     # A box or a prism *used as geometry* becomes several named faces.  The one
     # used as a cutting tool stays a single solid, so it keeps its own name.
     decomposed = {"SCS_BOX", "PT_BOX", "PT_PRISM", "SCS_PRISM"}
@@ -129,7 +123,10 @@ def test_the_same_primitives_are_written(
     planar = {"HS_BELOW", "HS_ABOVE", "HS_TURNED", "FLAT_TOOL"}
     # A deleted shell is gone; a moved copy is a shell of its own.
     deleted, copied = {"DEL_GONE"}, {"COPY_MOVED"}
-    expected = (set(source) - decomposed - planar - deleted) | copied
+    # A flat shell numbered with an increment per direction is one shell per row.
+    split = {"SCS_RECT": 4, "SPLIT_DELTA": 3, "BANK_SPLIT_DELTA": 3}
+    expected = (set(source) - decomposed - planar - deleted - set(split)) | copied
+    expected |= {f"{name}_row{row + 1}" for name, rows in split.items() for row in range(rows)}
     expected |= {f"{name}_half_space" for name in planar}
     faces = {name for name in written if re.search(r"_face\d$", name)}
     assert set(written) - faces == expected
@@ -188,19 +185,27 @@ def test_what_is_never_written_is_exactly_what_the_model_cannot_hold(
 
 
 def test_an_even_position_list_is_written_as_the_regular_mesh_it_is(
-    written: dict[str, list[str]], source: dict[str, list[str]]
+    written: dict[str, list[str]], source: dict[str, list[str]], tmp_path: Path
 ) -> None:
-    """One surface's cuts divide its range evenly, and one surface's do not.
+    """Positions that divide the range evenly are the same mesh as a count.
 
-    Both are given as positions in the corpus.  The even one comes back out as
-    ``regular`` with a node count, which is the same mesh in fewer words; the
-    uneven one has no shorter form and keeps its positions.  Checking only the
-    first would pass just as well on a writer that could not say positions.
+    They come back out as ``regular`` with a node count, which says it in fewer
+    words; uneven ones have no shorter form and keep their positions.  Checking
+    only the first would pass just as well on a writer that could not say
+    positions.
     """
-    assert "meshPositions2" in source[UNIFORM_POSITIONS]
-    assert "meshPositions2" not in written[UNIFORM_POSITIONS]
-    assert "meshType2" in written[UNIFORM_POSITIONS]
-    assert "nodes2" in written[UNIFORM_POSITIONS]
+    even = tmp_path / "even.erg"
+    even.write_text(
+        "BEGIN_MODEL M\nGEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
+        'meshType2 = "positions", meshPositions2 = {0.25, 0.5, 0.75});\nEND_MODEL\n',
+        encoding="utf-8",
+    )
+    model = GeometryModel("EVEN")
+    model.io.read_esatan_erg(even, on_diagnostic=lambda _note: None)
+    model.io.write_esatan_erg(even, name="M", on_diagnostic=lambda _note: None)
+    keys = attributes_of(even.read_text(encoding="utf-8"))["P"]
+    assert "meshPositions2" not in keys
+    assert {"meshType2", "nodes2"} <= set(keys)
 
     assert "meshPositions2" in source[KEPT_POSITIONS]
     assert "meshPositions2" in written[KEPT_POSITIONS]

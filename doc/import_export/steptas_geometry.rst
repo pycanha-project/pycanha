@@ -49,7 +49,8 @@ What is read
    * - ``MGM_MESHED_BOOLEAN_DIFFERENCE_SURFACE``
      - a :class:`~pycanha.gmm.GeometryGroupCutted`
    * - ``MGM_HALF_SPACE_SOLID``
-     - the cutter of one of those
+     - the cutter of one of those; ``INSIDE`` removes what it encloses and
+       ``OUTSIDE`` keeps it
    * - ``MGM_DISC``, ``MGM_CYLINDER``, ``MGM_CONE``, ``MGM_SPHERE``,
        ``MGM_PARABOLOID``, ``MGM_RECTANGLE``, ``MGM_TRIANGLE``,
        ``MGM_QUADRILATERAL``
@@ -147,11 +148,6 @@ Report codes on reading
 ``TAS_PARABOLOID_TRUNCATION``
    A paraboloid is truncated below. A pycanha paraboloid always reaches its
    vertex.
-
-``TAS_CUTTER_SENSE``
-   A cutter keeps what it encloses instead of removing it. That is an
-   intersection and has no equivalent. The cut is skipped and the primitive it
-   would have cut survives whole.
 
 ``TAS_CUTTER_NOT_SOLID``, ``TAS_CUTTER_UNSUPPORTED``
    The cutter does not enclose a volume, or is a solid this reader does not

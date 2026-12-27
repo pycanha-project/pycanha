@@ -16,6 +16,7 @@ misunderstanding the writer and the reader share; stating the expected text can.
 from __future__ import annotations
 
 import math
+import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -34,6 +35,7 @@ from pycanha.gmm import (
     ThermalMesh,
     TriangularPrism,
 )
+from pycanha.gmm.mesh import ops as mesh_ops
 from pycanha.io.part21 import Reference, read_part21
 
 if TYPE_CHECKING:
@@ -207,6 +209,83 @@ def test_every_cut_survives_with_its_tool(round_trip: tuple) -> None:
     assert all(len(group.cutters) == 1 for group in groups)
     for index in range(3):
         assert item(model, f"SLAB_{index}").primitive.surface_area() == pytest.approx(4.0)
+
+
+def slab_cut_by(tool: Primitive, sense: pcc.gmm.CutSense) -> GeometryModel:
+    model = GeometryModel("CUT")
+    model.add(
+        GeometryGroupCutted(
+            "HOLED",
+            [plate("SLAB", 1000)],
+            [GeometryItem("TOOL", tool, ThermalMesh())],
+            cut_senses=[sense],
+        )
+    )
+    return model
+
+
+def area_after(model: GeometryModel, target: Path) -> float:
+    """The area left once *model* has been through the file *target*."""
+    model.io.write_steptas(target, on_diagnostic=quiet)
+    reread = GeometryModel("back")
+    reread.io.read_steptas(target, on_diagnostic=quiet)
+    return float(mesh_ops.compute_areas(reread.mesh).sum())
+
+
+@pytest.mark.parametrize(
+    ("sense", "removed", "left"),
+    [
+        (pcc.gmm.CutSense.KEEP_OUTSIDE, "INSIDE", 4.0 - 0.06),
+        (pcc.gmm.CutSense.KEEP_INSIDE, "OUTSIDE", 0.06),
+    ],
+)
+def test_a_tool_keeps_its_sense(
+    tmp_path: Path, sense: pcc.gmm.CutSense, removed: str, left: float
+) -> None:
+    """The format names the part taken away: OUTSIDE leaves what the tool encloses.
+
+    The prism's base is a triangle 0.4 wide and 0.3 high, so it encloses 0.06.
+    """
+    target = tmp_path / "sense.stp"
+    model = slab_cut_by(tools()["PRISM_TOOL"], sense)
+    assert area_after(model, target) == pytest.approx(left)
+    assert f".{removed}.)" in target.read_text(encoding="utf-8")
+
+
+def test_a_shape_left_uncut_stays_where_the_cut_put_it(tmp_path: Path) -> None:
+    """The placement belongs to the cut, whether or not its tool can be used.
+
+    A paraboloid is given to the difference as in the test below, and the
+    difference is placed 3 above the origin.
+    """
+    target = tmp_path / "placed.stp"
+    cut = slab_cut_by(tools()["CONE_TOOL"], pcc.gmm.CutSense.KEEP_OUTSIDE)
+    cut.io.write_steptas(target, on_diagnostic=quiet)
+    text = target.read_text(encoding="utf-8").replace("=MGM_SOLID_CONE(", "=MGM_SOLID_PARABOLOID(")
+    metres = re.findall(r"=MGM_3D_CARTESIAN_POINT\(.*,(#\d+)\);", text)[0]
+    placement = (
+        f"#900001=MGM_3D_CARTESIAN_POINT($,0.0,0.0,3.0,{metres});\n"
+        "#900002=MGM_3D_DIRECTION(0.0,0.0,1.0);\n"
+        "#900003=MGM_3D_DIRECTION(1.0,0.0,0.0);\n"
+        "#900004=MGM_AXIS_PLACEMENT(#900001,#900002,#900003);\n"
+    )
+    text, count = re.subn(
+        r"(=MGM_MESHED_BOOLEAN_DIFFERENCE_SURFACE\([^;]*?),\$,\$,", r"\1,$,#900004,", text
+    )
+    assert count == 1
+    before, after = text.split("ENDSEC;\nEND-ISO", 1)
+    target.write_text(f"{before}{placement}ENDSEC;\nEND-ISO{after}", encoding="utf-8")
+
+    model = GeometryModel("placed")
+    assert "TAS_CUTTER_NOT_SOLID" in model.io.read_steptas(target, on_diagnostic=quiet).codes()
+    assert float(mesh_ops.compute_areas(model.mesh).sum()) == pytest.approx(4.0)
+    assert np.asarray(model.mesh.vertices)[:, 2] == pytest.approx(3.0)
+
+
+def test_a_prism_listed_the_other_way_round_is_the_same_solid(tmp_path: Path) -> None:
+    first, second, third, top = (point(*corner) for corner in PRISM_CORNERS)
+    model = slab_cut_by(TriangularPrism(first, third, second, top), pcc.gmm.CutSense.KEEP_OUTSIDE)
+    assert area_after(model, tmp_path / "clockwise.stp") == pytest.approx(4.0 - 0.06)
 
 
 def test_a_shape_that_encloses_nothing_cannot_cut() -> None:

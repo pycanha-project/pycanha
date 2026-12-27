@@ -22,12 +22,17 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from tests.narrow import found
 
 from pycanha.gmm import GeometryItem, GeometryModel
 from pycanha.gmm.mesh import ops as mesh_ops
+from pycanha.io.part21 import read_part21
+
+if TYPE_CHECKING:
+    from pycanha.io.part21 import Entity, Value
 
 DATA = Path(__file__).resolve().parents[2] / "data" / "esatan"
 CORPUS_ERG = DATA / "FEATURES.erg"
@@ -64,6 +69,10 @@ SPLIT_GROUPS = ("SCS_BOX_", "PT_BOX_", "PT_PRISM_", "SCS_PRISM_")
 #: tool and names it after the tool with ``_half_space`` appended, because there
 #: the name alone is the plane or the flat shell, which is not what cuts.
 PLANAR_TOOLS = {"HS_BELOW", "HS_ABOVE", "HS_TURNED", "FLAT_TOOL"}
+
+#: The flat surfaces the `.erg` numbers with an increment per direction, which
+#: arrive there as one surface per row.  The STEP-TAS form numbers every face.
+SPLIT_ROWS = ("SCS_RECT", "SPLIT_DELTA", "BANK_SPLIT_DELTA")
 
 #: How many surfaces the two files name alike, as a floor rather than a count.
 #:
@@ -121,10 +130,11 @@ def test_the_stp_names_no_surface_the_corpus_has_lost(
     satisfy the first assertion all the way down to comparing nothing.
     """
     in_erg, in_steptas = both
-    only_steptas = {name for name in in_steptas if name not in in_erg} - PLANAR_TOOLS
+    only_steptas = {name for name in in_steptas if name not in in_erg}
+    only_steptas -= PLANAR_TOOLS | set(SPLIT_ROWS)
     assert all(name.startswith(SPLIT_GROUPS) for name in only_steptas), sorted(only_steptas)
     assert {f"{name}_half_space" for name in PLANAR_TOOLS} <= set(in_erg)
-    assert len(shared(both)) >= SHARED_SURFACES
+    assert len(shared(both)) + len(SPLIT_ROWS) >= SHARED_SURFACES
 
 
 def test_every_surface_has_the_same_area_either_way(
@@ -155,6 +165,35 @@ def test_a_split_group_keeps_the_same_faces_under_other_names(
             for side in (in_erg, in_steptas)
         ]
         assert areas[0] == pytest.approx(areas[1]), prefix
+
+
+def test_a_surface_split_into_rows_has_the_number_of_every_face(
+    both: tuple[dict[str, GeometryItem], dict[str, GeometryItem]],
+) -> None:
+    """Every face's number is written out in the `.stp`, whatever rule gave it."""
+    in_erg, in_steptas = both
+    source = read_part21(CORPUS_STP)
+
+    def entity(value: Value) -> Entity:
+        return found(source.entity(value))
+
+    surfaces = {
+        surface.params[0]: surface
+        for surface in source.of_kind("MGM_MESHED_PRIMITIVE_BOUNDED_SURFACE")
+    }
+    for name in SPLIT_ROWS:
+        faces = surfaces[name].params[22]
+        assert isinstance(faces, tuple)
+        expected = [int(str(entity(entity(face).params[0]).params[0])) for face in faces]
+        rows = [item for key, item in in_erg.items() if key.startswith(f"{name}_row")]
+        numbers = [
+            row.thermal_mesh.node_of(cell, 0, 1)
+            for row in rows
+            for cell in range(len(row.thermal_mesh.dir1_mesh) - 1)
+        ]
+        assert numbers == expected, name
+        area = sum(row.primitive.surface_area() for row in rows)
+        assert area == pytest.approx(in_steptas[name].primitive.surface_area(), rel=TOLERANCE)
 
 
 def test_every_surface_is_meshed_the_same_way_either_way(

@@ -267,11 +267,11 @@ def test_a_cut_survives_with_its_tools(
     before, after = items(original), items(reread)
     assert sorted(before) == sorted(after)
     assert cutters(original) == cutters(reread)
-    assert len(cutters(original)) == 11
+    assert len(cutters(original)) == 13
     cuts = [
         child for child in reread.children_recursive() if isinstance(child, GeometryGroupCutted)
     ]
-    assert len(cuts) == 11
+    assert len(cuts) == 13
     assert all(len(cut.cutters) == 1 for cut in cuts)
 
 

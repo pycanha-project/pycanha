@@ -54,7 +54,6 @@ from .deferred import (
     Deferred,
     FaceAttributes,
     GeometryReferenceGroup,
-    KeepInsideCut,
     NonGeometricNode,
     SideLabel,
     SolidPrimitive,
@@ -83,6 +82,7 @@ from .mappings import (
     is_uninitialised_bulk,
     prism_faces,
     prism_solid,
+    shell_rows,
     split_thickness,
 )
 from .palette import DEFAULT_COLOUR, colour_of
@@ -96,7 +96,7 @@ if TYPE_CHECKING:
     from pycanha.io.diagnostics import Diagnostic
 
     from ..lang.evaluate import Value
-    from .mappings import BoxAxes, PrismCorners
+    from .mappings import BoxAxes, FlatFourSided, PrismCorners
 
 __all__ = ["ErgTemperatureUnits", "read_erg_into"]
 
@@ -138,6 +138,16 @@ class _FaceNumbers:
     statements: list[FaceAttributes] = dataclasses.field(default_factory=list)
     #: The sides whose numbers no start and increment reproduce.
     irregular: set[int] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass(frozen=True)
+class _RowStep:
+    """The increment along direction 2 of a side that no single increment numbers."""
+
+    step: int
+    #: Where the numbers were given, for the diagnostics.
+    line: int
+    source: str | None
 
 
 @dataclasses.dataclass
@@ -335,6 +345,8 @@ class _Builder:
         #: the whole table.
         self.multi_dim: set[str] = set()
         self.senses: dict[str, int] = {}
+        #: The sides that one increment cannot number, by item name and side.
+        self._row_steps: dict[str, dict[int, _RowStep]] = {}
         self.tools = _CutterShapes()
         self.consumed: set[str] = set()
         self.unhandled: list[ast.Statement] = []
@@ -346,8 +358,9 @@ class _Builder:
         """Prisms still read as geometry, as (line, wall count, is meshed, file)."""
         self._skipped: dict[str, str] = {}
         """Names deliberately not built, and the construct that each one was."""
-        self._removed: list[GeometryItem] = []
-        """Geometries taken out by REMOVE_FACE (whole face pairs).  The objects
+        self._removed: list[_Geometry] = []
+        """Geometries taken out: by REMOVE_FACE (whole face pairs), or inactive
+        on both sides, with the cut that had nothing else to cut.  The objects
         themselves are kept: an id() of a dropped wrapper can be reused."""
         self._faces: dict[str, list[GeometryItem]] = {}
         """The faces of each decomposed box / prism, in ESATAN's order, as built
@@ -377,6 +390,8 @@ class _Builder:
             self.diagnostics.current_source = statement.source or None
             self._statement(statement)
         self.diagnostics.current_source = None
+        self._leave_out_inactive()
+        self._split_rows()
         self._attach_roots(parsed.name)
         for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
@@ -863,27 +878,131 @@ class _Builder:
             return True
         return False
 
+    def _leave_out_inactive(self) -> None:
+        """Take out the shells with both sides inactive, which do not exist for the format.
+
+        Done at the end of the read, since a later statement can activate a
+        side.  A shell that cuts stays as the tool it is, and a cut left with
+        nothing to cut goes with its only target.
+        """
+        names: list[str] = []
+        for geometry in list(self.geometries.values()):
+            for item in _items_of(geometry):
+                if _is_active(item.thermal_mesh) or self._is_removed(item):
+                    continue
+                part: _Geometry = item
+                holder = self._holder_of(part)
+                while isinstance(holder, GeometryGroupCutted) and _is_last_target(holder, part):
+                    part, holder = holder, self._holder_of(holder)
+                if isinstance(holder, GeometryGroupCutted) and any(
+                    cutter is part for cutter in holder.cutters
+                ):
+                    continue
+                self._replace_part(part, None)
+                self._removed.extend([item, part])
+                names.append(item.name)
+        if names:
+            self.diagnostics.info(
+                "ERG_INACTIVE_LEFT_OUT",
+                f"{len(names)} shell(s) with both sides inactive are left out: "
+                f"{', '.join(names[:5])}" + (" ..." if len(names) > 5 else ""),
+            )
+
+    def _split_rows(self) -> None:
+        """Read a flat shell numbered with two increments as one shell per row.
+
+        A mesh numbers a side with one increment, and a row along direction 1
+        needs no more than that.  A shell of another shape keeps the increment
+        along direction 1 and is reported.
+        """
+        items = {
+            item.name: item for geometry in self.geometries.values() for item in _items_of(geometry)
+        }
+        solid_faces = [face for faces in self._faces.values() for face in faces]
+        for name, row_steps in self._row_steps.items():
+            item = items.get(name)
+            if item is None or not row_steps or self._is_removed(item):
+                continue
+            mesh = item.thermal_mesh
+            where = next(iter(row_steps.values()))
+            rows: list[FlatFourSided] = []
+            if name not in self._sides.face_numbers and not any(
+                face is item for face in solid_faces
+            ):
+                rows = shell_rows(item.primitive, mesh.dir2_mesh)
+            if not rows:
+                sides = " and ".join(str(side) for side in sorted(row_steps))
+                self.diagnostics.warning(
+                    "ERG_PER_DIRECTION_NDELTA",
+                    f"'{name}' surface {sides} has a node increment along each direction, which "
+                    "one increment cannot reproduce; the one along direction 1 is used, and "
+                    "faces past the first row are misnumbered",
+                    line=where.line,
+                    source=where.source,
+                )
+                continue
+            shells: list[pcc.gmm.Geometry] = []
+            for row, primitive in enumerate(rows):
+                shell = GeometryItem(
+                    self._fresh_name(f"{name}_row{row + 1}"), primitive, mesh, item.transform
+                )
+                shell.mesh_options_override = item.mesh_options_override
+                shell.thermal_mesh.dir2_mesh = [0.0, 1.0]
+                for side in _BOTH_SIDES:
+                    start = getattr(mesh, f"node{side}_start")
+                    if start < 0:
+                        continue
+                    step = getattr(mesh, f"node{side}_step") * (len(mesh.dir1_mesh) - 1)
+                    if side in row_steps:
+                        step = row_steps[side].step
+                    setattr(shell.thermal_mesh, f"node{side}_start", start + row * step)
+                _copy_key(self._sides.submodels, name, shell.name)
+                shells.append(shell)
+            group = GeometryGroup(name, shells)
+            self._replace_part(item, group)
+            self._retired.append(item)
+            for known_name, known in self.geometries.items():
+                if known is item:
+                    self.geometries[known_name] = group
+            self.diagnostics.info(
+                "ERG_PER_DIRECTION_NDELTA",
+                f"'{name}' has a node increment along each direction; it is read as "
+                f"{len(shells)} shells, one per row, and no conduction is built between them",
+                line=where.line,
+                source=where.source,
+            )
+
     def _is_removed(self, geometry: object) -> bool:
         return any(geometry is removed for removed in self._removed)
 
-    def _replace_part(self, old: _Geometry, new: _Geometry | None) -> None:
+    def _replace_part(
+        self, old: _Geometry, new: _Geometry | None, sense: pcc.gmm.CutSense | None = None
+    ) -> None:
         """Put *new* where *old* is in the hierarchy, or take *old* out when None.
 
         A group swaps the child.  A cut group fixes its targets and cutters when
         it is built, so it is built again with the part replaced, and the new
         cut group takes the old one's place in turn: in its own holder and
         under every name that held it.  Nothing is in the model yet, so no
-        part is registered twice.
+        part is registered twice.  A cutter's place keeps its sense, unless
+        *sense* gives another.
         """
         holder = self._holder_of(old)
         if isinstance(holder, GeometryGroupCutted):
             targets = [new if part is old else part for part in holder.targets]
-            cutters = [new if part is old else part for part in holder.cutters]
+            cutters = [
+                (new, sense or held) if part is old else (part, held)
+                for part, held in zip(holder.cutters, holder.cut_senses, strict=True)
+            ]
+            kept = [
+                (part, held) for part, held in cutters if isinstance(part, pcc.gmm.GeometryItem)
+            ]
             rebuilt = GeometryGroupCutted(
                 holder.name,
                 [part for part in targets if part is not None],
-                [part for part in cutters if isinstance(part, pcc.gmm.GeometryItem)],
+                [part for part, _ in kept],
                 holder.transform,
+                [held for _, held in kept],
             )
             self._replace_part(holder, rebuilt)
             for name, known in self.geometries.items():
@@ -1018,7 +1137,11 @@ class _Builder:
             renamed = GeometryGroup(name, children, geometry.transform)
         else:
             renamed = GeometryGroupCutted(
-                name, list(geometry.targets), list(geometry.cutters), geometry.transform
+                name,
+                list(geometry.targets),
+                list(geometry.cutters),
+                geometry.transform,
+                geometry.cut_senses,
             )
         self._replace_part(geometry, renamed)
         self._retired.append(geometry)
@@ -1029,6 +1152,7 @@ class _Builder:
                 names.discard(old)
                 names.add(new)
         _move_key(self._faces, old, new)
+        _move_key(self._row_steps, geometry.name, name)
         _move_key(self.senses, old, new)
         _move_key(self.tools.box_axes, old, new)
         _move_key(self.tools.prism_corners, old, new)
@@ -1547,6 +1671,8 @@ class _Builder:
 
         item = GeometryItem(self._core_name(name), primitive, ThermalMesh())
         _colour_unset_sides(item.thermal_mesh, args)
+        # A name defined again starts without the numbers it had.
+        self._row_steps.pop(item.name, None)
         self._apply_attributes(name, item, call, args, _BOTH_SIDES, line)
         self.senses[name] = args.integer("sense", 1)
         self._register(name, item)
@@ -1722,30 +1848,22 @@ class _Builder:
         if (
             isinstance(known, GeometryGroupCutted)
             and any(part is old for part in known.cutters)
-            and not self._is_cutter(name, new)
+            and not (isinstance(new, GeometryItem) and pcc.gmm.is_closed_solid(new.primitive))
         ):
             self.diagnostics.unsupported(
                 "ERG_MEMBER_REDEFINED",
                 f"'{name}' is assigned again after it joined the cut group "
                 f"'{known.name}' as a cutter, and the new definition is not a closed "
-                "primitive with sense = -1; the cut keeps the earlier definition",
+                "primitive; the cut keeps the earlier definition",
             )
         else:
-            self._replace_part(old, new)
+            self._replace_part(old, new, self._cut_sense(name))
             self._rebound.append(old)
             self.diagnostics.info(
                 "ERG_MEMBER_REDEFINED",
                 f"'{name}' is assigned again after it joined '{known.name}'; "
                 f"'{known.name}' now holds the new definition, as in the source model",
             )
-
-    def _is_cutter(self, name: str, geometry: _Geometry) -> bool:
-        """Whether *geometry*, defined as *name*, can take a cutter's place as it is."""
-        return (
-            isinstance(geometry, GeometryItem)
-            and pcc.gmm.is_closed_solid(geometry.primitive)
-            and self.senses.get(name, 1) == -1
-        )
 
     # -- attributes --------------------------------------------------------
 
@@ -1771,7 +1889,7 @@ class _Builder:
         self._apply_activity(mesh, args, sides, line)
         self._apply_materials(mesh, call, args, sides, line)
         self._apply_thickness(mesh, args, sides, line)
-        self._apply_nodes(name, mesh, args, sides, line, directions)
+        self._apply_nodes(name, item, args, sides, line, directions)
         for side in sides:
             submodel = args.raw(f"model{side}")
             if isinstance(submodel, str) and submodel:
@@ -1974,7 +2092,7 @@ class _Builder:
     def _apply_nodes(
         self,
         name: str,
-        mesh: pcc.gmm.ThermalMesh,
+        item: GeometryItem,
         args: Arguments,
         sides: Sequence[int],
         line: int,
@@ -1987,12 +2105,14 @@ class _Builder:
         reconstructed from the file, so the surface is left unnumbered and
         listed in one summary diagnostic instead.
         """
+        mesh = item.thermal_mesh
         for side in sides:
             base_key = f"nbase{side}" if f"nbase{side}" in args else "nbase"
             if base_key not in args:
                 if f"opt{side}" in args or f"side{side}" in args:
                     self._unnumbered.append(f"{name}:surface{side}")
                 continue
+            self._row_steps.get(item.name, {}).pop(side, None)
             base = args.integer(base_key, 0)
             if base == 0:
                 self._unnumbered.append(f"{name}:surface{side}")
@@ -2000,51 +2120,40 @@ class _Builder:
                 continue
             setattr(mesh, f"node{side}_start", base)
             cells = (max(len(mesh.dir1_mesh) - 1, 1), max(len(mesh.dir2_mesh) - 1, 1))
-            setattr(
-                mesh,
-                f"node{side}_step",
-                self._node_step(name, args, side, line, cells, directions),
-            )
+            step, row_step = self._node_steps(args, side, cells, directions)
+            setattr(mesh, f"node{side}_step", step)
+            if row_step is not None:
+                self._row_steps.setdefault(item.name, {})[side] = _RowStep(
+                    row_step, line, self.diagnostics.current_source
+                )
 
-    def _node_step(
-        self,
-        name: str,
-        args: Arguments,
-        side: int,
-        line: int,
-        cells: tuple[int, int],
-        directions: tuple[int, int],
-    ) -> int:
-        """The node-number increment, reconciling the per-direction forms.
+    @staticmethod
+    def _node_steps(
+        args: Arguments, side: int, cells: tuple[int, int], directions: tuple[int, int]
+    ) -> tuple[int, int | None]:
+        """The node-number increment, and the one from row to row when it takes two.
 
         The source numbers face (i, j) ``nbase + i * d1 + j * d2``, with ``d1``
         the side's single increment (1 by default) and ``d2`` ``d1 * n1`` when
         not given (n1, n2 the face counts along each direction).  pycanha
         numbers face ``k = i + j * n1`` as ``start + k * step``, so one step is
         exact when ``d2`` is ``d1 * n1``, when there is a single row (n2 = 1,
-        step ``d1``) or a single column (n1 = 1, step ``d2``).  Only a pair no
-        single step reproduces is reported.
+        step ``d1``) or a single column (n1 = 1, step ``d2``).  Any other pair
+        comes back whole, for :meth:`_split_rows`.
         """
         keys = [f"ndelta{side}_{abs(direction)}" for direction in directions]
         single_key = f"ndelta{side}" if f"ndelta{side}" in args else "ndelta"
         single = args.integer(single_key, 1)
         if not any(key in args for key in keys):
-            return single
+            return single, None
         n1, n2 = cells
         first = args.integer(keys[0], single)
         second = args.integer(keys[1], first * n1)
         if n2 == 1 or second == first * n1:
-            return first
+            return first, None
         if n1 == 1:
-            return second
-        self.diagnostics.warning(
-            "ERG_PER_DIRECTION_NDELTA",
-            f"'{name}' surface {side} has node increments {first} along direction 1 and "
-            f"{second} along direction 2 on a {n1} x {n2} mesh; no single increment gives "
-            f"those numbers, so {first} is used and faces past the first row are misnumbered",
-            line=line,
-        )
-        return first
+            return second, None
+        return first, second
 
     def _report_dropped(self, name: str, args: Arguments, sides: Sequence[int], line: int) -> None:
         """Emit one diagnostic per attribute that has nowhere to go."""
@@ -2257,13 +2366,14 @@ class _Builder:
         candidates: Sequence[tuple[ast.Expr, GeometryItem | GeometryGroup | GeometryGroupCutted]],
         line: int,
     ) -> None:
-        """Build a cut group, rejecting the cutter modes that are not representable.
+        """Build a cut group, leaving out the cutters that bound no solid.
 
         Every added operand is a target: the cut takes the combination, and a
         cut group holds the several targets that expresses directly, so the
         expression survives a round trip through the writer unchanged.
         """
         cutters: list[GeometryItem] = []
+        senses: list[pcc.gmm.CutSense] = []
         for term, candidate in candidates:
             cutter_name = term.name if isinstance(term, ast.Ref) else "<expression>"
             # A box arrives here as its six faces and a prism as its three walls;
@@ -2282,28 +2392,9 @@ class _Builder:
                 )
                 continue
             if isinstance(cutter.primitive, _FLAT_PRIMITIVES):
+                # The half-space is the part taken away, whatever the sense.
                 cutters.append(self._plane_cutter(cutter_name, cutter))
-                continue
-            if self.senses.get(cutter_name, 1) != -1:
-                # sense = +1 keeps what the cutter encloses -- an intersection,
-                # which the scene tree has no operation for.  It is also the
-                # ESATAN default, so an omitted `sense` lands here.
-                self.diagnostics.error(
-                    "ERG_CUTTER_SENSE",
-                    f"'{cutter_name}' cuts with sense = 1 (keep what is enclosed), which is "
-                    f"not representable; the cut of '{name}' by it was skipped",
-                    line=line,
-                )
-                self.deferred.keep_inside_cuts.append(
-                    KeepInsideCut(
-                        name=name,
-                        function="cut",
-                        arguments={"sense": self.senses.get(cutter_name, 1)},
-                        source=term.source,
-                        line=line,
-                        cutter=cutter_name,
-                    )
-                )
+                senses.append(pcc.gmm.CutSense.KEEP_OUTSIDE)
                 continue
             if not pcc.gmm.is_closed_solid(cutter.primitive):
                 self.diagnostics.error(
@@ -2313,10 +2404,20 @@ class _Builder:
                 )
                 continue
             cutters.append(cutter)
+            senses.append(self._cut_sense(cutter_name))
         if not cutters:
             self._combine(name, targets, line)
             return
-        self._register(name, GeometryGroupCutted(self._core_name(name), list(targets), cutters))
+        self._register(
+            name,
+            GeometryGroupCutted(self._core_name(name), list(targets), cutters, cut_senses=senses),
+        )
+
+    def _cut_sense(self, name: str) -> pcc.gmm.CutSense:
+        """What *name* keeps when it cuts: what it encloses, unless its ``sense`` is -1."""
+        if self.senses.get(name, 1) == -1:
+            return pcc.gmm.CutSense.KEEP_OUTSIDE
+        return pcc.gmm.CutSense.KEEP_INSIDE
 
     def _plane_cutter(self, name: str, flat: GeometryItem) -> GeometryItem:
         """A flat shell used as a cutter: the half-space on one of its sides.
@@ -2588,6 +2689,7 @@ class _Builder:
                     for part in geometry.cutters
                 ],
                 geometry.transform,
+                geometry.cut_senses,
             )
         return GeometryGroup(
             name,
@@ -2595,13 +2697,14 @@ class _Builder:
             geometry.transform,
         )
 
-    @staticmethod
     def _copied_item(
-        item: pcc.gmm.GeometryItem, name: str, parts: dict[int, GeometryItem]
+        self, item: pcc.gmm.GeometryItem, name: str, parts: dict[int, GeometryItem]
     ) -> GeometryItem:
         # The mesh is held by value, so building the item copies it.
         copy = GeometryItem(name, item.primitive, item.thermal_mesh, item.transform)
         copy.mesh_options_override = item.mesh_options_override
+        if item.name in self._row_steps:
+            self._row_steps[name] = dict(self._row_steps[item.name])
         parts[id(item)] = copy
         return copy
 
@@ -2630,7 +2733,7 @@ class _Builder:
             end_line=statement.end_line,
             source=statement.source,
         )
-        self._override_objects([geometry], call, _BOTH_SIDES, statement.line)
+        self._override_object(target.name, call, _BOTH_SIDES, statement.line)
 
     def _override(self, call: ast.Call) -> None:
         """``DEFINE_GEOMETRY_ATTRIBUTES`` / ``SET_ATTRIBUTE_RECURSIVE``."""
@@ -2672,7 +2775,7 @@ class _Builder:
                 )
                 return
             call = _per_side(call, sides)
-        self._override_objects([self.geometries[expr.name]], call, sides, call.line)
+        self._override_object(expr.name, call, sides, call.line)
 
     def _number_faces(self, name: str, call: ast.Call) -> bool:
         """``faces = {...}, nbase = n`` on one cell: number it, if the side still runs in step.
@@ -2760,7 +2863,10 @@ class _Builder:
     def _report_submodel_clashes(self) -> None:
         """Node numbers that two sub-models use: one node once the names are dropped."""
         items = {
-            item.name: item for geometry in self.geometries.values() for item in _items_of(geometry)
+            item.name: item
+            for geometry in self.geometries.values()
+            for item in _items_of(geometry)
+            if not self._is_removed(item)
         }
         owners: dict[int, set[str]] = {}
         for name, sides in self._sides.submodels.items():
@@ -2794,17 +2900,15 @@ class _Builder:
         ]
         return tuple(chosen) or _BOTH_SIDES
 
-    def _override_objects(
-        self,
-        targets: Iterable[GeometryItem | GeometryGroup | GeometryGroupCutted],
-        call: ast.Call,
-        sides: Sequence[int],
-        line: int,
-    ) -> None:
+    def _override_object(self, name: str, call: ast.Call, sides: Sequence[int], line: int) -> None:
         args = self._arguments(call)
-        for target in targets:
-            for item in _items_of(target):
-                self._apply_attributes(item.name, item, call, args, sides, line)
+        geometry = self.geometries[name]
+        for item in _items_of(geometry):
+            self._apply_attributes(item.name, item, call, args, sides, line)
+        if "sense" in args:
+            self.senses[name] = args.integer("sense")
+            if isinstance(self._holder_of(geometry), GeometryGroupCutted):
+                self._replace_part(geometry, geometry, self._cut_sense(name))
 
 
 def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
@@ -2863,6 +2967,13 @@ def _copy_key[V](table: dict[str, V], source: str, name: str) -> None:
     """Give *name* the entry *table* has for *source*, if it has one."""
     if source in table:
         table[name] = table[source]
+
+
+def _is_active(mesh: pcc.gmm.ThermalMesh) -> bool:
+    """Whether any side of *mesh* radiates or conducts."""
+    return any(
+        mesh.is_radiative_active(side) or mesh.is_conductive_active(side) for side in _BOTH_SIDES
+    )
 
 
 def _parts_of(geometry: GeometryGroup | GeometryGroupCutted) -> list[pcc.gmm.Geometry]:

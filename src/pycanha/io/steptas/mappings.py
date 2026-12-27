@@ -332,10 +332,16 @@ def _solid_prism(fields: Fields, notes: list[Note]) -> Placed:
     The prism takes its corners in the frame they were given in, so unlike the
     box there is no placement to split out.  The base ordering STEP-TAS writes
     already puts ``P1P2 x P1P3`` along ``P1P4``, which is what the primitive
-    requires; a file that does not is rejected rather than silently inverted.
+    requires; a file that does not has its second and third corners swapped,
+    which is the same solid.
     """
     _ = notes
-    prism = TriangularPrism(*(fields.point(index) for index in (1, 2, 3, 4)))
+    point1, point2, point3, point4 = (fields.point(index) for index in (1, 2, 3, 4))
+    if np.dot(np.cross(point2 - point1, point3 - point1), point4 - point1) < 0.0:
+        # TODO(gmm): the core takes a base listed this way round as a solid
+        # inside out; drop this once it accepts either order.
+        point2, point3 = point3, point2
+    prism = TriangularPrism(point1, point2, point3, point4)
     if not prism.is_valid():
         msg = (
             "a prism needs a non-degenerate base triangle and an extrusion that "

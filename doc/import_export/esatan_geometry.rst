@@ -68,18 +68,35 @@ loads, but the conductance through the thickness is not the one the model
 asks for.
 
 
+Cuts and inactive shells
+------------------------
+
+``A - B`` is a :class:`~pycanha.gmm.GeometryGroupCutted`. ``sense = -1`` on the
+cutter removes what it encloses. ``sense = 1``, the default of the format, keeps
+it and removes the rest. A flat shell or a ``SHELL_HALF_SPACE`` cuts away one
+side of its plane.
+
+A shell with both sides ``Inactive`` is left out of the model, as if the file
+did not have it, and the read reports how many with ``ERG_INACTIVE_LEFT_OUT``.
+A shell used as a cutter still cuts.
+
+
 Node numbers
 ------------
 
 The faces of side Y are numbered from ``nbaseY``, stepping by ``ndeltaY``
 across the mesh.
 
-``ndeltaY_1`` and ``ndeltaY_2`` step each mesh direction on its own. One step
-is kept when it describes the mesh exactly: the step along direction 2 equal to
-the step along direction 1 times the number of cells in direction 1, or a mesh
-one row or one column wide. Any other pair is reported as
-``ERG_PER_DIRECTION_NDELTA``, and the faces past the first row are numbered
-with the step along direction 1.
+``ndeltaY_1`` and ``ndeltaY_2`` step each mesh direction on its own, and a mesh
+here has one step per side. One step is enough when the step along direction 2
+equals the step along direction 1 times the number of cells in direction 1, or
+when the mesh is one row or one column wide. With any other pair, a rectangle
+or a quadrilateral ``X`` is read as a group ``X`` with one shell per row,
+``X_row1``, ``X_row2`` and so on. The node numbers are those of the file, but no
+conductive coupling is built between the rows. A shell of another shape keeps
+the step along direction 1, and its faces past the first row have the wrong
+number. Both cases are reported as ``ERG_PER_DIRECTION_NDELTA``, the first as a
+note and the second as a warning.
 
 ``DEFINE_GEOMETRY_ATTRIBUTES`` with ``faces = {...}`` and ``nbase`` renumbers
 single cells; faces ``2k - 1`` and ``2k`` are the two sides of cell ``k``. It is
@@ -110,7 +127,8 @@ own name.
 Primitives are written by their defining points. Only what the model holds is
 written: labels, sub-model names, criticalities and insulation have no place in
 a :class:`~pycanha.gmm.GeometryModel` yet. Colors are matched to the ESATAN
-palette by nearest RGB distance.
+palette by nearest RGB distance. A shell with both sides switched off blocks
+rays in a model, so it is written as ``Conductive`` on both sides.
 
 A model whose surfaces took their corners from an array is written with those
 corners in place, since reading substitutes each element where it was used and
