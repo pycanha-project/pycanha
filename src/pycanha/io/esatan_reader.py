@@ -399,16 +399,24 @@ class ESATANReader:
     def read_tmd(
         self,
         filepath: str | Path,
-        engine: str = "python",
         verbose: bool = False,
+        *,
+        engine: str = "python",
     ) -> None:
         """Read the network of the first dump of a ``.TMD`` file into the model.
+
+        A node that the model already has keeps its values. A conductor of the
+        file replaces the coupling that the model has between its two nodes,
+        unless the user gave it.
 
         ``engine="python"`` (default) reads it with h5py; ``engine="cpp"``
         uses the reader of pycanha-core, which keeps only one of several
         conductors between the same two nodes and needs both GL and GR in
         the file.
         """
+        if not isinstance(verbose, bool):
+            msg = f"verbose must be True or False, not {verbose!r}; the engine goes as engine=..."
+            raise TypeError(msg)
         path = Path(filepath)
 
         if engine == "cpp":
@@ -435,6 +443,11 @@ class ESATANReader:
         with h5py.File(filepath, "r") as handle:
             analysis_group: Any = handle[_ANALYSIS_GROUP]
             data_group: Any = analysis_group[_DATA_GROUP]
+            # Temperatures are stored relative to the file's TAbs.
+            if "TAbs" not in analysis_group.attrs:
+                msg = f"{filepath.name} has no TAbs, the offset of its temperatures to kelvin"
+                raise ValueError(msg)
+            t_abs = float(analysis_group.attrs["TAbs"])
 
             node_numbers_with_inactive = np.asarray(analysis_group["thermalNodes"])[:, 0]
             # Only the first dump is read: indexing the h5py dataset reads
@@ -454,13 +467,25 @@ class ESATANReader:
                     f"{active_node_numbers.size} active, {inactive_numbers.size} inactive"
                 )
 
-            # Temperatures are stored relative to the file's TAbs.
-            t_abs = float(analysis_group.attrs.get("TAbs", _KELVIN_OFFSET))
+            columns = _tmd_node_columns(analysis_group)
+            absent = [name.upper() for name in _NODE_ATTRIBUTE_INDICES if name not in columns]
+            if absent:
+                log.warning(
+                    f"TMD: {filepath.name} does not have {', '.join(absent)}: zero in the new nodes"
+                )
+            in_model, submodels = self._tmm.nodes.node_numbers_sm()
+            known = np.isin(active_node_numbers, in_model[submodels == 0])
+            if known.any():
+                log.warning(
+                    f"TMD: {np.count_nonzero(known)} of {known.size} nodes of {filepath.name} are "
+                    "already in the model and keep their type, temperature, capacity and loads; "
+                    f"only their conductors are read: {_first(active_node_numbers[known])}"
+                )
             self._add_tmd_nodes(
-                active_node_numbers,
-                active_node_types,
-                active_node_real_data,
-                _tmd_node_columns(analysis_group),
+                active_node_numbers[~known],
+                active_node_types[~known],
+                active_node_real_data[~known],
+                columns,
                 t_abs,
             )
             parallel = self._add_tmd_couplings(
@@ -524,17 +549,20 @@ class ESATANReader:
         valid_pair_mask = (
             active_node_mask[pair_indices[:, 0]] & active_node_mask[pair_indices[:, 1]]
         )
-        pairs = pair_indices[valid_pair_mask]
         # Several conductors between the same two nodes are parallel paths (one
-        # row each, with a sequence number in the third column): they are added.
-        couplings.add_couplings(
-            np.ascontiguousarray(node_numbers[pairs[:, 0]], dtype=np.int64),
-            np.ascontiguousarray(node_numbers[pairs[:, 1]], dtype=np.int64),
-            np.ascontiguousarray(values[valid_pair_mask], dtype=np.float64),
-            pcc.tmm.CouplingMerge.SUM,
-            source=_ORIGIN,
+        # row each, with a sequence number in the third column): they are added
+        # here, so that the sum replaces a value that the model already has.
+        pairs = np.sort(pair_indices[valid_pair_mask].astype(np.int64), axis=1)
+        keys, pair_of_row, counts = np.unique(
+            pairs[:, 0] * node_numbers.size + pairs[:, 1], return_inverse=True, return_counts=True
         )
-        return _parallel_counts(kind, node_numbers[pairs])
+        first, second = np.divmod(keys, node_numbers.size)
+        node_1 = node_numbers[first].astype(np.int64)
+        node_2 = node_numbers[second].astype(np.int64)
+        totals = np.bincount(pair_of_row, weights=values[valid_pair_mask], minlength=keys.size)
+        couplings.add_couplings(node_1, node_2, totals, source=_ORIGIN)
+        parallel = np.stack([node_1, node_2, counts], axis=1)[counts > 1]
+        return {(kind, a, b): count for a, b, count in parallel.tolist()}
 
     # ------------------------------------------------------------- .d driver
 
@@ -1897,18 +1925,6 @@ def _split_top_level(text: str, sep: str, *, keep_empty: bool = False) -> list[s
     if keep_empty:
         return parts
     return [p for p in parts if p]
-
-
-def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int], int]:
-    """Pairs (node numbers, ``(n, 2)``) given more than once -> how many times."""
-    if pairs.size == 0:
-        return {}
-    ordered = np.sort(pairs, axis=1)
-    unique, counts = np.unique(ordered, axis=0, return_counts=True)
-    return {
-        (kind, int(a), int(b)): int(c)
-        for (a, b), c in zip(unique[counts > 1], counts[counts > 1], strict=True)
-    }
 
 
 def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int]) -> None:

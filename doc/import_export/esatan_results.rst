@@ -41,14 +41,20 @@ To read into a model that already exists, use
    model = pc.ThermalModel("disc")
    model.read_tmd("DISCTR_STEADY.TMD")
 
+A node that the model already has keeps its values, with a warning. A conductor
+of the file replaces the coupling that the model has between its two nodes,
+unless the user gave it.
+
 Two engines read the same file:
 
-``engine="cpp"``
-   The default. The reader in the compiled core.
-
 ``engine="python"``
-   The h5py reader in :class:`~pycanha.io.ESATANReader`. Slower, and useful
-   when the file has to be inspected or the reading adapted.
+   The default. The h5py reader in :class:`~pycanha.io.ESATANReader`. Several
+   conductors between the same two nodes are added. A warning names the node
+   quantities that the file does not have, which are zero in the model.
+
+``engine="cpp"``
+   The reader in the compiled core. It keeps only one of several conductors
+   between the same two nodes, and the file must have both GLs and GRs.
 
 Nodes marked inactive in the file are skipped by both engines.
 
@@ -86,8 +92,31 @@ their three types:
    constants.char_value(step, index)
 
 ``model_name`` names the data model. ``overwrite=True`` replaces one that
-already exists. ``attributes`` selects which attributes to read instead of all
-of them.
+already exists. ``attributes`` selects what to read, by the names of
+``DataModelAttribute``. By default, the temperature, the thermal capacity and the
+five heat loads.
+
+Reading only the loads is enough to use them in a solve, from
+:doc:`a callback </user_guide/callbacks>`:
+
+.. code-block:: python
+
+   numbers = np.array(
+       model.tmm.read_tmd_transient("DISCTR_TRANSIENT.TMD", "loads", attributes=["QI"])
+   )
+   loads = model.tmm.thermal_data.models.get_model("loads")
+   active = np.isin(numbers, model.tmm.nodes.node_numbers())
+
+   def read_loads(ctx):
+       values = loads.QI.interpolate(ctx.time)
+       ctx.tmm.nodes.set_values(pc.tmm.NodeAttribute.QI, numbers[active], values[active])
+
+   model.callbacks.time_change = read_loads
+   model.callbacks.active = True
+
+The columns include the inactive nodes of the file, which the model does not
+have; ``active`` leaves them out. ``interpolate`` extrapolates outside the times
+of the file, so keep the solve inside them.
 
 
 Reading an analysis file

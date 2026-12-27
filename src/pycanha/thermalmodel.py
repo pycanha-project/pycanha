@@ -11,6 +11,8 @@ from pycanha.gmm import GeometryModel
 from pycanha.tmm.thermalmathematicalmodel import ThermalMathematicalModel
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pycanha.parameters.formulas import Formulas
     from pycanha.parameters.parameters import Parameters
 
@@ -74,15 +76,17 @@ class ThermalModel(pcc.tmm.ThermalModel):
 
     def read_tmd(
         self,
-        filepath: str,
+        filepath: str | Path,
         verbose: bool = False,
-        **kwargs: object,
+        *,
+        engine: str = "python",
     ) -> None:
-        self.tmm.read_tmd(filepath, verbose=verbose, **kwargs)
+        """Read the network of a ``.TMD`` file: see :meth:`pycanha.io.ESATANReader.read_tmd`."""
+        self.tmm.read_tmd(filepath, verbose, engine=engine)
 
     def load_tmd(
         self,
-        filepath: str,
+        filepath: str | Path,
         *,
         engine: str = "python",
         verbose: bool = False,
@@ -93,7 +97,7 @@ class ThermalModel(pcc.tmm.ThermalModel):
     @classmethod
     def from_esatan_tmd(
         cls,
-        filepath: str,
+        filepath: str | Path,
         name: str = "",
         *,
         engine: str = "python",
