@@ -52,6 +52,9 @@ doc = [
     # Interactive pyvista rendering (Jupyter/trame backend) + notebook runtime
     # used by the example notebooks and the interactive gallery.
     "trame>=3.6",
+    # pyvista 0.49 moved ``export_vtksz``, which makes the interactive scenes of the
+    # gallery, to this package. Without it the pages only have screenshots.
+    "trame-pyvista>=0.3",
     # trame-client 3.13.3 ships without its bundled client assets
     # (``trame_client/module/vue{2,3}-www``). pyvista's ``export_vtksz`` - the
     # call behind every gallery plot once ``BUILDING_GALLERY`` is on - launches
