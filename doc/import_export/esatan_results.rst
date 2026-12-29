@@ -194,8 +194,6 @@ only kept as text.
 
    reader.parse_analysis_file("model.d", emit_python_script=True)
 
-Submodels and supernodes raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
-
 
 Reading a part of an analysis file
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

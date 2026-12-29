@@ -23,9 +23,9 @@ are written with the bulk calls.  :func:`build_network_part` and
 triangulated one and is not set by the build: call :func:`assign_node_areas`
 when it is needed.
 
-Radiative couplings, parameters, formulas and thermal data are left untouched,
-and the build refuses to run on a tmm that already holds nodes or conductive
-couplings -- there is no merge semantics.
+Radiative couplings, parameters and thermal data are left untouched.  A tmm that
+already holds nodes or couplings keeps them: ``TmmBuildOptions.existing`` decides
+what happens when the build makes something that the user or a file also gave.
 
 The builder types are re-exported verbatim (the bindings are a 1:1, policy-free
 exposure of the C++ core).  :func:`diagnostics` and :func:`summary` are added on

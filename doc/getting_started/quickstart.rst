@@ -56,7 +56,8 @@ Where to go next
 ----------------
 
 * :doc:`/user_guide/model_construction` builds a TMM in full
-* :doc:`/user_guide/geometry` builds the geometry, and
-  :doc:`/user_guide/conduction` derives the conductive network from it
+* :doc:`/user_guide/geometry` builds the geometry,
+  :doc:`/user_guide/conduction` derives the conductive network from it, and
+  :doc:`/user_guide/radiation` the radiative couplings
 * :doc:`/import_export/index` reads a model from ESATAN-TMS or STEP-TAS
 * :doc:`/auto_examples/index` has runnable examples

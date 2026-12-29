@@ -104,14 +104,9 @@ applied when the side still numbers its cells with one start and one step
 afterwards (the step may be negative). A side that does not is reported as
 ``ERG_ATTRIBUTE_SELECTION`` and keeps its own numbering.
 
-Sub-models share one node-number space here. Two named sub-models that use the
-same node number are an error, ``ERG_SUBMODEL_NODE_CLASH``, which lists the
-first numbers concerned.
-
-Labels, criticalities and sub-model names have no place in the model. Each
-kind is reported once per file, with the count and the first surfaces
-(``ERG_DROPPED_LABEL``, ``ERG_DROPPED_CRITICALITY``,
-``ERG_DROPPED_SUBMODEL``).
+Labels and criticalities have no place in the model. Each kind is reported once
+per file, with the count and the first surfaces (``ERG_DROPPED_LABEL``,
+``ERG_DROPPED_CRITICALITY``).
 
 
 Writing

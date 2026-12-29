@@ -14,3 +14,15 @@ Utilities
 ---------
 
 .. autofunction:: pycanha_core.print_package_info
+
+.. autofunction:: pycanha_core.set_threads
+
+.. autofunction:: pycanha_core.set_solver_threads
+
+.. autofunction:: pycanha_core.set_application_threads
+
+.. autofunction:: pycanha_core.solver_threads
+
+.. autofunction:: pycanha_core.application_threads
+
+.. autofunction:: pycanha_core.physical_cores

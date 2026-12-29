@@ -193,12 +193,7 @@ _INVENTORY: Mapping[str, _Entry] = {
     "bulk / bulkY": _Entry("attribute", status="supported"),
     "label1 / label2": _Entry("attribute", status="dropped"),
     "criticality1 / criticality2": _Entry("attribute", status="dropped"),
-    "model1 / model2 (sub-model)": _Entry(
-        "attribute",
-        "the most valuable loss for correlating results; two sub-models on one node "
-        "number are an error",
-        status="dropped",
-    ),
+    "model1 / model2 (sub-model)": _Entry("attribute", status="dropped"),
     "analysis_type Finite Element": _Entry(
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
     ),
