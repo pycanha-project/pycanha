@@ -19,6 +19,7 @@ from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.expressions import SafeEvalError, safe_arithmetic
+from pycanha.io.esatan.flattening import DeckModel, FlatDeck, checked_offsets, split_models
 from pycanha.io.esatan.interpolation import calls_as_tables
 from pycanha.io.esatan.preprocessor import (
     esatan_float,
@@ -30,7 +31,7 @@ from pycanha.io.esatan.preprocessor import (
 from pycanha.io.esatan.statement_translator import code_lines, count_statements, translate_block
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from pycanha.thermalmodel import ThermalModel
 
@@ -262,6 +263,16 @@ class _DeckNode:
     unread: frozenset[str]
 
 
+@dataclass(frozen=True)
+class _DataBlocks:
+    """The data blocks of a model of the deck, with what holds only in them."""
+
+    texts: dict[str, list[str]]
+    local_constants: dict[str, str]
+    # The literal temperatures of $NODES are in kelvin.
+    nodes_in_kelvin: bool
+
+
 @dataclass
 class _DeckConductors:
     """The conductors of one kind read so far, to add up the parallel ones.
@@ -346,6 +357,8 @@ class ESATANReader:
         self._nodes_without_t: list[int] = []
         # Parsed $ARRAYS, as they are in the deck.
         self._arrays: dict[str, np.ndarray] = {}
+        # The models of the last deck, when it had submodels.
+        self._flat_deck: FlatDeck | None = None
         # Inactive (X) nodes: outside the network, but their numbers may be
         # read in expressions.
         self._inactive_nodes: dict[int, _DeckNode] = {}
@@ -575,6 +588,7 @@ class ESATANReader:
         python_script_path: str | Path | None = None,
         relocate_includes: bool = False,
         temperature_units: TemperatureUnits | None = None,
+        flatten: Mapping[str, int] | None = None,
     ) -> None:
         """Parse an ESATAN ``.d`` file, whole or in part.
 
@@ -609,10 +623,17 @@ class ESATANReader:
         expressions, and to temperature formulas; literals with a unit
         (``72.5[K]``) and the literal temperatures of a ``$MODEL`` with
         ``TEMP = K`` are taken in their own unit.
+
+        A deck with submodels needs ``flatten``, with the number to add to the
+        nodes of each one, which become nodes of the main model:
+        ``flatten={"CTR": 10_000_000}`` reads the node 100 of ``CTR`` as
+        10000100, and its constant ``K`` as ``CTR__K``. A submodel ``INNER`` of
+        ``BOX`` is ``"BOX__INNER"``. This option is temporary, until the readers
+        make submodels.
         """
         path = Path(filepath)
         raw = expand_includes(path, relocate_includes=relocate_includes)
-        self._parse_deck(raw, path.name, only, temperature_units)
+        self._parse_deck(raw, path.name, only, temperature_units, flatten)
         if emit_python_script:
             target = (
                 Path(python_script_path)
@@ -632,13 +653,14 @@ class ESATANReader:
         *,
         only: DeckPart | Iterable[DeckPart] | None = None,
         temperature_units: TemperatureUnits | None = None,
+        flatten: Mapping[str, int] | None = None,
     ) -> None:
         """Parse the text of a ``.d`` file, or of some of its blocks.
 
         As :meth:`parse_analysis_file`, but for ``$INCLUDE``, which needs a file.
         """
         _refuse_includes(text)
-        self._parse_deck(text, "text", only, temperature_units)
+        self._parse_deck(text, "text", only, temperature_units, flatten)
 
     def _parse_deck(
         self,
@@ -646,6 +668,7 @@ class ESATANReader:
         source: str,
         only: DeckPart | Iterable[DeckPart] | None,
         temperature_units: TemperatureUnits | None,
+        flatten: Mapping[str, int] | None,
     ) -> None:
         """Read a deck, or the parts of it in ``only``, from its text."""
         parts = _checked_parts(only)
@@ -659,32 +682,12 @@ class ESATANReader:
         self._inactive_nodes = {}
         self._conductors = {"GL": _DeckConductors(), "GR": _DeckConductors()}
 
-        # Capture model name from the $MODEL header. A second $MODEL is a
-        # submodel: refused until submodels are supported, rather than
-        # merged into the main model with its nodes lost.
-        # Only the lines with a keyword matter here, a few in a large deck.
-        uncommented = strip_data_comments(
-            "\n".join(line for line in sanitised.splitlines() if "$" in line)
-        )
-        models = _MODEL_RE.findall(uncommented)
-        if len(models) > 1:
-            names = ", ".join(name for name, _ in models)
-            msg = (
-                f"{source}: more than one $MODEL ({names}); submodels are not "
-                "supported yet. # TODO: support submodels."
-            )
-            raise EsatanParseError(msg)
-        # A model copied from elsewhere has no blocks of its own: refused,
-        # rather than read as an empty model.
-        implicit = _IMPLICIT_MODEL_RE.search(uncommented)
-        if implicit is not None:
-            msg = (
-                f"{source}: ${implicit.group(1).upper()} defines the model as a copy "
-                "of another one; submodels are not supported yet."
-            )
-            raise EsatanParseError(msg)
-        self._nodes_in_kelvin = False
+        self._flat_deck = None
+        flat = self._divided_deck(sanitised, source, flatten)
         self._kelvin_expressions = []
+        submodels = [] if flat is None else self._flat_submodels(flat, source)
+        self._nodes_in_kelvin = False
+        # Capture model name from the $MODEL header.
         model_match = _MODEL_RE.search(sanitised)
         if model_match is not None:
             self._apply_model_options(model_match.group(1), model_match.group(2) or "")
@@ -692,7 +695,7 @@ class ESATANReader:
             # TMM, so set the name on the TMM (which always has a setter).
             self._tmm.name = model_match.group(1)
 
-        blocks = self._split_into_blocks(sanitised)
+        blocks = self._split_into_blocks(sanitised) if flat is None else flat.main.blocks
         self._block_texts = {
             keyword: texts[0] if len(texts) == 1 else "\n".join(texts)
             for keyword, texts in blocks.items()
@@ -702,21 +705,12 @@ class ESATANReader:
         self._locals = {}
         for text in blocks.get("$LOCALS", []):
             self._read_locals(text)
-        self._set_temperature_scale(units, source)
-        subs = self._locals
-        network = bool(parts & {"nodes", "GL", "GR"})
-        if network or "constants" in parts:
-            for text in blocks.get("$CONSTANTS", []):
-                self._read_constants(text, subs)
-        if network or "arrays" in parts:
-            for text in blocks.get("$ARRAYS", []):
-                self._read_arrays(text, subs)
-        if network:
-            # The inactive nodes are always needed: their conductors are left out.
-            nodes = "\n".join(blocks.get("$NODES", []))
-            self._read_nodes(nodes, subs, only_inactive="nodes" not in parts)
-            conductors = "\n".join(blocks.get("$CONDUCTORS", []))
-            self._read_conductors(conductors, subs, parts & {"GL", "GR"})
+        self._set_temperature_scale(units, source, submodels)
+        self._flat_deck = flat
+        # The submodels first: the main model can use their constants.
+        self._read_data_blocks(
+            [*submodels, _DataBlocks(blocks, self._locals, self._nodes_in_kelvin)], parts
+        )
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
@@ -728,6 +722,136 @@ class ESATANReader:
                 if block in self._block_texts:
                     method = getattr(self, "parse_" + block.lstrip("$").lower())
                     method(self._block_texts[block])
+            if flat is not None:
+                _report_submodel_operations(flat, source)
+
+    def _read_data_blocks(self, models: list[_DataBlocks], parts: set[str]) -> None:
+        """Read the ``parts`` of the data blocks of a deck, a kind of block at a time."""
+        network = bool(parts & {"nodes", "GL", "GR"})
+        if network or "constants" in parts:
+            for model in models:
+                for text in model.texts.get("$CONSTANTS", []):
+                    self._read_constants(self._flat(text), model.local_constants)
+        if network or "arrays" in parts:
+            for model in models:
+                for text in model.texts.get("$ARRAYS", []):
+                    self._read_arrays(self._flat(text), model.local_constants)
+        if not network:
+            return
+        for model in models:
+            self._nodes_in_kelvin = model.nodes_in_kelvin
+            # The inactive nodes are always needed: their conductors are left out.
+            nodes = self._flat("\n".join(model.texts.get("$NODES", [])))
+            self._read_nodes(nodes, model.local_constants, only_inactive="nodes" not in parts)
+        for model in models:
+            conductors = self._flat("\n".join(model.texts.get("$CONDUCTORS", [])))
+            self._read_conductors(conductors, model.local_constants, parts & {"GL", "GR"})
+
+    def _divided_deck(
+        self, text: str, source: str, flatten: Mapping[str, int] | None
+    ) -> FlatDeck | None:
+        """The models of a deck with submodels, checked, or ``None`` for one without them."""
+        offsets = None if flatten is None else checked_offsets(flatten)
+        # Only the lines with a keyword matter here, a few in a large deck.
+        uncommented = strip_data_comments(
+            "\n".join(line for line in text.splitlines() if "$" in line)
+        )
+        names = [name for name, _ in _MODEL_RE.findall(uncommented)]
+        if len(names) <= 1:
+            # A model copied from elsewhere has no blocks of its own: refused,
+            # rather than read as an empty model.
+            implicit = _IMPLICIT_MODEL_RE.search(uncommented)
+            if implicit is not None:
+                msg = (
+                    f"{source}: ${implicit.group(1).upper()} defines the model as a copy "
+                    "of another one, which is not supported"
+                )
+                raise EsatanParseError(msg)
+            return None
+        if offsets is None:
+            msg = (
+                f"{source}: more than one $MODEL ({', '.join(names)}); give the number to add to "
+                'the nodes of each submodel, as in flatten={"NAME": 10_000_000}'
+            )
+            raise EsatanParseError(msg)
+        models = split_models(text, source)
+        for model in models:
+            self._find_definitions(model, source)
+        flat = FlatDeck(models, offsets)
+        flat.check()
+        return flat
+
+    def _find_definitions(self, model: DeckModel, source: str) -> None:
+        """Divide a model into its blocks, and find its nodes and the names it defines."""
+        model.blocks = self._split_into_blocks(model.text)
+        model.text = ""
+        if model.path and "$CONSTANTS" in model.blocks:
+            # The control constants of a submodel do not count: those that the reader
+            # uses hold for the whole deck, and only the main model sets them.
+            model.blocks["$CONSTANTS"] = [
+                "\n".join(
+                    f"${kind}\n{section}"
+                    for kind, section in self._split_by_type_header(text)
+                    if kind != "CONTROL"
+                )
+                for text in model.blocks["$CONSTANTS"]
+            ]
+        self._locals = {}
+        for text in model.blocks.get("$LOCALS", []):
+            self._read_locals(text)
+        model.local_constants = self._locals
+        arrays = "\n".join(model.blocks.get("$ARRAYS", []))
+        names = [
+            *(match.group(1) for match in _ARRAY_DEF_RE.finditer(arrays)),
+            *(match.group(1) for match in _ARRAY_1D_RE.finditer(arrays)),
+        ]
+        for text in model.blocks.get("$CONSTANTS", []):
+            names.extend(match.group(2) for match in _CONSTANT_DEF_RE.finditer(text))
+        model.names = {name.upper(): name for name in names}
+        for definition in _split_definitions("\n".join(model.blocks.get("$NODES", []))):
+            node = definition.strip()
+            head = _NODE_HEAD_RE.match(node)
+            if head is None:
+                continue
+            if node.startswith("=", head.end()):
+                msg = f"{source}: the supernode {node[:60]!r} is not supported"
+                raise EsatanParseError(msg)
+            model.nodes.append(int(head.group(2)))
+
+    def _flat_submodels(self, flat: FlatDeck, source: str) -> list[_DataBlocks]:
+        """The data of the submodels of a deck, as data of the main model."""
+        read: list[_DataBlocks] = []
+        conductors: list[str] = []
+        for model in flat.submodels:
+            texts = {
+                keyword: [
+                    _apply_substitutions(
+                        _flat_nodes(text, model, flat)
+                        if keyword == "$NODES"
+                        else flat.flat_text(text, model),
+                        model.local_constants,
+                    )
+                    for text in model.blocks.get(keyword, [])
+                ]
+                for keyword in ("$CONSTANTS", "$ARRAYS", "$NODES", "$CONDUCTORS")
+            }
+            # Those of all the submodels are read at once, which is faster.
+            conductors.extend(texts.pop("$CONDUCTORS"))
+            self._nodes_in_kelvin = False
+            self._apply_model_options(model.name, model.options)
+            read.append(_DataBlocks(texts, {}, self._nodes_in_kelvin))
+        read.append(_DataBlocks({"$CONDUCTORS": conductors}, {}, nodes_in_kelvin=False))
+        added = ", ".join(f"{model.name} (+{model.offset or 0})" for model in flat.submodels)
+        log.info(f"{source}: the submodels are read as part of the main model: {added}")
+        return read
+
+    def _flat(self, text: str) -> str:
+        """Data of the main model, where it can name the submodels of the last deck."""
+        return (
+            text
+            if self._flat_deck is None
+            else self._flat_deck.flat_text(text, self._flat_deck.main)
+        )
 
     @staticmethod
     def _split_into_blocks(text: str) -> dict[str, list[str]]:
@@ -755,12 +879,12 @@ class ESATANReader:
         _refuse_includes(text)
         text = sanitise_d_notation(text)
         if _BLOCK_RE.search(text) is None:
-            return [strip_data_comments(text)]
+            return [self._flat(strip_data_comments(text))]
         blocks = self._split_into_blocks(text)
         if keyword not in blocks:
             msg = f"the text has no {keyword} block, but {', '.join(blocks)}"
             raise EsatanParseError(msg)
-        return blocks[keyword]
+        return list(map(self._flat, blocks[keyword]))
 
     @staticmethod
     def _text_of_file(filepath: str | Path, *, relocate_includes: bool) -> str:
@@ -782,8 +906,13 @@ class ESATANReader:
         if ignored:
             log.warning(f"$MODEL {model}: options {', '.join(ignored)!r} are not applied")
 
-    def _set_temperature_scale(self, units: TemperatureUnits, source: str) -> None:
-        """Set the offset from the deck's temperatures to kelvin; see ``parse_analysis_file``."""
+    def _set_temperature_scale(
+        self, units: TemperatureUnits, source: str, submodels: list[_DataBlocks]
+    ) -> None:
+        """Set the offset from the deck's temperatures to kelvin; see ``parse_analysis_file``.
+
+        The one of the main model holds for the whole deck.
+        """
         constants = _apply_substitutions(self._block_texts.get("$CONSTANTS", ""), self._locals)
         operations = [
             (block, self._block_texts[block])
@@ -793,7 +922,8 @@ class ESATANReader:
         tabs = _settings("TABS", constants, operations)
         stefan = _settings("STEFAN", constants, operations)
         self._scale_reset = any(block == "$CONSTANTS" for block, _ in tabs + stefan)
-        if self._nodes_in_kelvin and self._scale_reset:
+        in_kelvin = self._nodes_in_kelvin or any(model.nodes_in_kelvin for model in submodels)
+        if in_kelvin and self._scale_reset:
             msg = (
                 f"{source}: the $MODEL option TEMP = K needs the default TABS and STEFAN, "
                 "and $CONSTANTS sets one of them"
@@ -1693,6 +1823,39 @@ class ESATANReader:
 
 
 # ---------------------------------------------------------- module helpers
+
+
+def _flat_nodes(text: str, model: DeckModel, flat: FlatDeck) -> str:
+    """The ``$NODES`` block of a submodel, as one of the main model."""
+    definitions: list[str] = []
+    for definition in _split_definitions(text):
+        node = definition.strip()
+        head = _NODE_HEAD_RE.match(node)
+        if head is not None:
+            number = int(head.group(2)) + (model.offset or 0)
+            rest = flat.flat_text(node[head.end(2) :], model, in_nodes=True)
+            node = f"{head.group(1)}{number}{rest}"
+        definitions.append(node)
+    return ";\n".join(definitions)
+
+
+def _report_submodel_operations(flat: FlatDeck, source: str) -> None:
+    """Say that the operations blocks of the submodels are not applied."""
+    statements = {
+        model.name: sum(
+            count_statements(text)
+            for block in _OPERATIONS_BLOCKS
+            for text in model.blocks.get(block, [])
+        )
+        for model in flat.submodels
+    }
+    count = sum(statements.values())
+    if count:
+        names = _first(name for name, number in statements.items() if number)
+        log.warning(
+            f"{source}: {count} statement(s) in the operations blocks of the submodels not "
+            f"applied to the model: {names}"
+        )
 
 
 def _without_strings(text: str) -> str:
