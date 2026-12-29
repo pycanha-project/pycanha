@@ -19,7 +19,13 @@ from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.expressions import SafeEvalError, safe_arithmetic
-from pycanha.io.esatan.flattening import DeckModel, FlatDeck, checked_offsets, split_models
+from pycanha.io.esatan.flattening import (
+    DeckModel,
+    FlatDeck,
+    checked_offsets,
+    flat_tmd_numbers,
+    split_models,
+)
 from pycanha.io.esatan.interpolation import calls_as_tables
 from pycanha.io.esatan.preprocessor import (
     esatan_float,
@@ -415,6 +421,7 @@ class ESATANReader:
         verbose: bool = False,
         *,
         engine: str = "python",
+        flatten: Mapping[str, int] | None = None,
     ) -> None:
         """Read the network of the first dump of a ``.TMD`` file into the model.
 
@@ -426,6 +433,9 @@ class ESATANReader:
         uses the reader of pycanha-core, which keeps only one of several
         conductors between the same two nodes and needs both GL and GR in
         the file.
+
+        A file with nodes in submodels needs ``flatten``, as in
+        :meth:`parse_analysis_file`, and the ``"python"`` engine.
         """
         if not isinstance(verbose, bool):
             msg = f"verbose must be True or False, not {verbose!r}; the engine goes as engine=..."
@@ -433,10 +443,15 @@ class ESATANReader:
         path = Path(filepath)
 
         if engine == "cpp":
+            if flatten is not None:
+                msg = 'flatten needs engine="python"'
+                raise ValueError(msg)
+            # Raises for a file with submodels, of which this engine would lose nodes.
+            flat_tmd_numbers(path, None)
             self._read_tmd_cpp(path, verbose=verbose)
             return
         if engine == "python":
-            self._read_tmd_python(path, verbose=verbose)
+            self._read_tmd_python(path, flatten, verbose=verbose)
             return
 
         msg = f"Unsupported ESATAN reader engine: {engine!r}"
@@ -449,10 +464,13 @@ class ESATANReader:
             log.info(f"Reading ESATAN TMD with C++ engine: {filepath}")
         reader.read_tmd(str(filepath))
 
-    def _read_tmd_python(self, filepath: Path, *, verbose: bool) -> None:
+    def _read_tmd_python(
+        self, filepath: Path, flatten: Mapping[str, int] | None, *, verbose: bool
+    ) -> None:
         if verbose:
             log.info(f"Reading ESATAN TMD with Python engine: {filepath}")
 
+        flat_numbers = flat_tmd_numbers(filepath, flatten)
         with h5py.File(filepath, "r") as handle:
             analysis_group: Any = handle[_ANALYSIS_GROUP]
             data_group: Any = analysis_group[_DATA_GROUP]
@@ -462,7 +480,11 @@ class ESATANReader:
                 raise ValueError(msg)
             t_abs = float(analysis_group.attrs["TAbs"])
 
-            node_numbers_with_inactive = np.asarray(analysis_group["thermalNodes"])[:, 0]
+            node_numbers_with_inactive = (
+                np.asarray(analysis_group["thermalNodes"])[:, 0]
+                if flat_numbers is None
+                else flat_numbers
+            )
             # Only the first dump is read: indexing the h5py dataset reads
             # that slice alone, where np.asarray would load every dump.
             node_real_data = np.asarray(data_group["thermalNodesRealData"][0])
@@ -502,10 +524,20 @@ class ESATANReader:
                 t_abs,
             )
             parallel = self._add_tmd_couplings(
-                analysis_group, data_group, active_node_mask, "GL", self._tmm.conductive_couplings
+                analysis_group,
+                data_group,
+                node_numbers_with_inactive,
+                active_node_mask,
+                "GL",
+                self._tmm.conductive_couplings,
             )
             parallel |= self._add_tmd_couplings(
-                analysis_group, data_group, active_node_mask, "GR", self._tmm.radiative_couplings
+                analysis_group,
+                data_group,
+                node_numbers_with_inactive,
+                active_node_mask,
+                "GR",
+                self._tmm.radiative_couplings,
             )
             _log_parallel_conductors("TMD", parallel)
 
@@ -543,6 +575,7 @@ class ESATANReader:
         self,
         analysis_group: Any,
         data_group: Any,
+        node_numbers: np.ndarray,
         active_node_mask: np.ndarray,
         kind: str,
         couplings: Any,
@@ -554,7 +587,6 @@ class ESATANReader:
         # A model without conductors of this kind has no such datasets.
         if f"conductors{kind}" not in analysis_group or f"conductorData{kind}" not in data_group:
             return {}
-        node_numbers = np.asarray(analysis_group["thermalNodes"])[:, 0]
         pair_indices = np.asarray(analysis_group[f"conductors{kind}"])[:, :2] - 1
         # First dump only (see _read_tmd_python).
         values = np.asarray(data_group[f"conductorData{kind}"][0, :, 0])

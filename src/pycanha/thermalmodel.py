@@ -11,6 +11,7 @@ from pycanha.gmm import GeometryModel
 from pycanha.tmm.thermalmathematicalmodel import ThermalMathematicalModel
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from pycanha.parameters.formulas import Formulas
@@ -80,9 +81,10 @@ class ThermalModel(pcc.tmm.ThermalModel):
         verbose: bool = False,
         *,
         engine: str = "python",
+        flatten: Mapping[str, int] | None = None,
     ) -> None:
         """Read the network of a ``.TMD`` file: see :meth:`pycanha.io.ESATANReader.read_tmd`."""
-        self.tmm.read_tmd(filepath, verbose, engine=engine)
+        self.tmm.read_tmd(filepath, verbose, engine=engine, flatten=flatten)
 
     def load_tmd(
         self,

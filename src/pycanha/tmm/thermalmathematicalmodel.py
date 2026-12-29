@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Self
 import pycanha_core as pcc
 
 from pycanha.io import ESATANReader
+from pycanha.io.esatan.flattening import flat_tmd_numbers
 from pycanha.parameters.formulas import Formulas
 from pycanha.parameters.parameters import Parameters
 from pycanha.tmm.conductivecouplings import ConductiveCouplings
@@ -16,7 +17,7 @@ from pycanha.tmm.thermaldata import ThermalData
 from pycanha.tmm.thermalnetwork import ThermalNetwork
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
 
@@ -103,9 +104,10 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         verbose: bool = False,
         *,
         engine: str = "python",
+        flatten: Mapping[str, int] | None = None,
     ) -> None:
         """Read the network of a ``.TMD`` file: see :meth:`pycanha.io.ESATANReader.read_tmd`."""
-        ESATANReader(self).read_tmd(filepath, verbose, engine=engine)
+        ESATANReader(self).read_tmd(filepath, verbose, engine=engine, flatten=flatten)
 
     def load_tmd(
         self,
@@ -124,6 +126,7 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         *,
         overwrite: bool = False,
         attributes: Sequence[pcc.tmm.DataModelAttribute | str] | None = None,
+        flatten: Mapping[str, int] | None = None,
     ) -> list[int]:
         """Read ESATAN TMD transient results into a named DataModel.
 
@@ -131,15 +134,24 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         ``["QI", "QR"]`` reads two heat loads and nothing else.  By default, the
         temperature, the thermal capacity and the five heat loads.
 
+        A file with nodes in submodels needs ``flatten``, as in
+        :meth:`pycanha.io.ESATANReader.parse_analysis_file`.
+
         Returns the list of node numbers found in the file.
         """
         path, thermal_data = str(filepath), self.thermal_data
+        flat_numbers = flat_tmd_numbers(path, flatten)
         if attributes is None:
-            return pcc.tmm.read_tmd_transient(path, thermal_data, model_name, overwrite)
-        # A text alone is one name, not a sequence of letters.
-        given = [attributes] if isinstance(attributes, str) else attributes
-        members = [_data_attribute(item) for item in given]
-        return pcc.tmm.read_tmd_transient(path, thermal_data, model_name, overwrite, members)
+            numbers = pcc.tmm.read_tmd_transient(path, thermal_data, model_name, overwrite)
+        else:
+            # A text alone is one name, not a sequence of letters.
+            given = [attributes] if isinstance(attributes, str) else attributes
+            members = [_data_attribute(item) for item in given]
+            numbers = pcc.tmm.read_tmd_transient(path, thermal_data, model_name, overwrite, members)
+        if flat_numbers is not None:
+            numbers = flat_numbers.tolist()
+            thermal_data.models.get_model(model_name).set_node_numbers(numbers)
+        return numbers
 
     @classmethod
     def from_esatan_tmd(

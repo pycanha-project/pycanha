@@ -1,4 +1,4 @@
-"""The submodels of a ``.d`` file, flattened into its main model.
+"""The submodels of a ``.d`` or ``.TMD`` file, flattened into its main model.
 
 The number that ``flatten=`` gives for a submodel is added to the numbers of its
 nodes, and the names of its constants and arrays start with its own. In a
@@ -11,8 +11,9 @@ becomes this conductor of the main model::
     GL(10000100, 10000101) = 0.2 * CNDFN1(T10000100, T10000101, CTR__k_Al, 1);
 
 :class:`~pycanha.io.esatan_reader.ESATANReader` reads the result as any other
-deck. This module only works on the text: it divides the deck into its models, and
-finds the submodel that each reference names.
+deck. For a deck, this module only works on the text: it divides it into its models,
+and finds the submodel that each reference names. For a ``.TMD`` file, it gives the
+new number of each node.
 
 TODO(submodels): remove this module and the ``flatten`` options when the readers
 make real submodels.
@@ -23,7 +24,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from numbers import Integral
-from typing import TYPE_CHECKING, Final
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+import h5py
+import numpy as np
 
 from pycanha import log
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS
@@ -32,7 +37,7 @@ from pycanha.io.esatan.errors import EsatanParseError
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = ["DeckModel", "FlatDeck", "checked_offsets", "split_models"]
+__all__ = ["DeckModel", "FlatDeck", "checked_offsets", "flat_tmd_numbers", "split_models"]
 
 # Between the names of the submodels, and before the one of a constant or an array.
 _SEPARATOR: Final[str] = "__"
@@ -359,3 +364,41 @@ class FlatDeck:
 def _unknown(reference: str) -> str:
     """A name that nothing has, for a reference to a submodel that is not found."""
     return re.sub(r"\s*:\s*", _SEPARATOR, reference)
+
+
+def flat_tmd_numbers(filepath: str | Path, flatten: Mapping[str, int] | None) -> np.ndarray | None:
+    """The flat number of each node of a ``.TMD`` file, in the order of its ``thermalNodes``.
+
+    ``None`` for a file without nodes in submodels, and for one that cannot be read:
+    its reader says why. Raises ``ValueError`` when ``flatten`` does not give a
+    number to each submodel with nodes, or gives one number to two nodes.
+    """
+    offsets = None if flatten is None else checked_offsets(flatten)
+    try:
+        with h5py.File(filepath, "r") as handle:
+            group: Any = handle["AnalysisSet1"]
+            # The number of each node, and the row of its model, from 1.
+            nodes = np.asarray(group["thermalNodes"], dtype=np.int64)
+            paths = np.asarray(group["models"]["modelPath"]).astype("U").tolist()
+    except (OSError, KeyError):
+        return None
+    # The path of a submodel starts with the main model: MAIN:BOX:INNER.
+    models = [DeckModel(tuple(path.strip().split(":")[1:])) for path in paths]
+    row = nodes[:, 1] - 1
+    if not np.array([bool(model.path) for model in models])[row].any():
+        return None
+    for index, model in enumerate(models):
+        model.nodes = nodes[row == index, 0].tolist()
+    if offsets is None:
+        names = [model.name for model in models if model.path and model.nodes]
+        example = ", ".join(f'"{name}": ...' for name in names)
+        msg = (
+            f"{Path(filepath).name} has nodes in the submodel(s) {', '.join(names)}: read_tmd and "
+            f"read_tmd_transient need the number to add to them, flatten={{{example}}}"
+        )
+        raise ValueError(msg)
+    flat = FlatDeck(sorted(models, key=lambda model: not model.path), offsets)
+    flat.check()
+    added = np.array([model.offset or 0 for model in models], dtype=np.int64)
+    numbers: np.ndarray = nodes[:, 0] + added[row]
+    return numbers
