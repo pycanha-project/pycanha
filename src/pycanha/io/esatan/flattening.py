@@ -1,4 +1,4 @@
-"""The submodels of a ``.d`` or ``.TMD`` file, flattened into its main model.
+"""The submodels of a ``.d``, ``.TMD`` or ``.erg`` file, flattened into its main model.
 
 The number that ``flatten=`` gives for a submodel is added to the numbers of its
 nodes, and the names of its constants and arrays start with its own. In a
@@ -13,7 +13,8 @@ becomes this conductor of the main model::
 :class:`~pycanha.io.esatan_reader.ESATANReader` reads the result as any other
 deck. For a deck, this module only works on the text: it divides it into its models,
 and finds the submodel that each reference names. For a ``.TMD`` file, it gives the
-new number of each node.
+new number of each node. The reader of ``.erg`` files changes the numbers itself, and
+takes from here the checks of ``flatten``.
 
 TODO(submodels): remove this module and the ``flatten`` options when the readers
 make real submodels.

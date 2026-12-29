@@ -42,6 +42,7 @@ from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
 from ...shapes import HALF_SPACE_SIZE, half_space_placement
+from ..flattening import DeckModel, FlatDeck, checked_offsets
 from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
@@ -174,8 +175,11 @@ class _CutterShapes:
 
 @dataclasses.dataclass
 class _SideRecords:
-    """What the side attributes leave for the reports at the end of a read."""
+    """What the side attributes leave for the end of a read."""
 
+    #: What to add to the node numbers of each sub-model, by its name in upper
+    #: case; None to drop the names of the sub-models.
+    offsets: dict[str, int] | None
     #: Attributes with nowhere to go, by (code, file): the first line and
     #: every "'name' surface n = value", reported once per file.
     dropped: dict[tuple[str, str | None], tuple[int, list[str]]] = dataclasses.field(
@@ -306,6 +310,7 @@ class _Builder:
         *,
         prop_env: str | None = None,
         temperature_units: ErgTemperatureUnits = "C",
+        offsets: dict[str, int] | None = None,
     ) -> None:
         self.model = model
         self.diagnostics = diagnostics
@@ -319,7 +324,7 @@ class _Builder:
         #: Variables read by anything but another variable's value since they
         #: were last set: redefining one of these changes what was built.
         self._used_variables: set[str] = set()
-        self._sides = _SideRecords()
+        self._sides = _SideRecords(offsets)
         self.geometries: dict[str, GeometryItem | GeometryGroup | GeometryGroupCutted] = {}
         self.bulks: dict[str, pcc.gmm.BulkMaterial | None] = {}
         #: Every bulk's ``[density, specific heat, conductivity]`` as last set,
@@ -523,6 +528,7 @@ class _Builder:
         if main is not None and not self._is_removed(main):
             # The model is what the geometry named like it reaches; everything
             # else the file builds stays out of it.
+            self._flatten_submodels([main])
             self.model.add(main)
             unreached = [name for name in roots if self.geometries[name] is not main]
             if unreached:
@@ -538,12 +544,13 @@ class _Builder:
                     + (" ..." if len(unreached) > 5 else ""),
                 )
             return
-        attached: set[int] = set()
+        attached: dict[int, _Geometry] = {}
         for name in roots:
             geometry = self.geometries[name]
-            if id(geometry) in attached or self._is_removed(geometry):
-                continue
-            attached.add(id(geometry))
+            if not self._is_removed(geometry):
+                attached.setdefault(id(geometry), geometry)
+        self._flatten_submodels(attached.values())
+        for geometry in attached.values():
             self.model.add(geometry)
         if len(roots) > 1:
             self.diagnostics.info(
@@ -551,6 +558,44 @@ class _Builder:
                 f"{model_name or 'the model'} has {len(roots)} unreferenced top-level "
                 f"geometries, all attached to the root: {', '.join(roots)}",
             )
+
+    def _flatten_submodels(self, roots: Iterable[_Geometry]) -> None:
+        """Add the number of its sub-model to the node numbers of each surface.
+
+        Raises ``ValueError``, with nothing in the model yet, when a sub-model with
+        nodes has no number, or when two nodes would have the same one.
+        """
+        if self._sides.offsets is None:
+            return
+        main = DeckModel(())
+        submodels: dict[str, DeckModel] = {}
+        surfaces: list[tuple[pcc.gmm.ThermalMesh, str, DeckModel]] = []
+        pending: list[object] = list(roots)
+        while pending:
+            part = pending.pop()
+            if isinstance(part, GeometryGroupCutted):
+                # What cuts has no faces in the model.
+                pending.extend(part.targets)
+            elif isinstance(part, GeometryGroup):
+                pending.extend(part.children)
+            elif isinstance(part, GeometryItem):
+                mesh = part.thermal_mesh
+                for side in _BOTH_SIDES:
+                    path = self._sides.submodels.get(part.name, {}).get(side, "")
+                    owner = main
+                    if path:
+                        names = tuple(name.strip() for name in path.split(":"))
+                        owner = submodels.setdefault(":".join(names).upper(), DeckModel(names))
+                    surfaces.append((mesh, f"node{side}_start", owner))
+                    if mesh.is_radiative_active(side) or mesh.is_conductive_active(side):
+                        owner.nodes.extend(
+                            number for number in _side_numbers(mesh, side) if number is not None
+                        )
+        FlatDeck([*submodels.values(), main], self._sides.offsets).check()
+        for mesh, attribute, owner in surfaces:
+            start = getattr(mesh, attribute)
+            if start >= 0 and owner.offset:
+                setattr(mesh, attribute, start + owner.offset)
 
     # -- statement dispatch ------------------------------------------------
 
@@ -1153,6 +1198,7 @@ class _Builder:
                 names.add(new)
         _move_key(self._faces, old, new)
         _move_key(self._row_steps, geometry.name, name)
+        _move_key(self._sides.submodels, geometry.name, name)
         _move_key(self.senses, old, new)
         _move_key(self.tools.box_axes, old, new)
         _move_key(self.tools.prism_corners, old, new)
@@ -1671,8 +1717,9 @@ class _Builder:
 
         item = GeometryItem(self._core_name(name), primitive, ThermalMesh())
         _colour_unset_sides(item.thermal_mesh, args)
-        # A name defined again starts without the numbers it had.
+        # A name defined again starts without the numbers and sub-models it had.
         self._row_steps.pop(item.name, None)
+        self._sides.submodels.pop(item.name, None)
         self._apply_attributes(name, item, call, args, _BOTH_SIDES, line)
         self.senses[name] = args.integer("sense", 1)
         self._register(name, item)
@@ -1770,6 +1817,7 @@ class _Builder:
                 self._core_name(f"{name}_{face.suffix}"), face.primitive, ThermalMesh()
             )
             _colour_unset_sides(item.thermal_mesh, args)
+            self._sides.submodels.pop(item.name, None)
             self._apply_attributes(
                 item.name, item, call, args, _BOTH_SIDES, line, directions=face.directions
             )
@@ -1894,6 +1942,9 @@ class _Builder:
             submodel = args.raw(f"model{side}")
             if isinstance(submodel, str) and submodel:
                 self._sides.submodels.setdefault(item.name, {})[side] = submodel
+            elif submodel == "":
+                # Back to the main model.
+                self._sides.submodels.get(item.name, {}).pop(side, None)
         self._report_dropped(name, args, sides, line)
         self._defer_attributes(name, call, args, sides, line)
 
@@ -2169,6 +2220,9 @@ class _Builder:
         # a large model; they are reported once per file with a count.
         source = self.diagnostics.current_source
         for prefix, code in _SIDE_ATTRIBUTES:
+            if prefix == "model" and self._sides.offsets is not None:
+                # The node numbers tell the sub-model.
+                continue
             for side in sides:
                 # An empty one (model1 = "", the top model) loses nothing.
                 if args.raw(f"{prefix}{side}") not in (None, ""):
@@ -2705,6 +2759,7 @@ class _Builder:
         copy.mesh_options_override = item.mesh_options_override
         if item.name in self._row_steps:
             self._row_steps[name] = dict(self._row_steps[item.name])
+        self._sides.submodels[name] = dict(self._sides.submodels.get(item.name, {}))
         parts[id(item)] = copy
         return copy
 
@@ -2862,6 +2917,8 @@ class _Builder:
 
     def _report_submodel_clashes(self) -> None:
         """Node numbers that two sub-models use: one node once the names are dropped."""
+        if self._sides.offsets is not None:
+            return
         items = {
             item.name: item
             for geometry in self.geometries.values()
@@ -3174,6 +3231,7 @@ def read_erg_into(
     prop_env: str | None = None,
     relocate_includes: bool = False,
     temperature_units: ErgTemperatureUnits = "C",
+    flatten: Mapping[str, int] | None = None,
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
 
@@ -3189,12 +3247,15 @@ def read_erg_into(
     axis of the file's property tables.  A bulk that names a table takes its
     value at 0 °C, which is x = 0 or x = 273.15 depending on it.
 
+    *flatten* is the number to add to the nodes of each sub-model.
+
     Returns the diagnostics produced, which is how a caller finds out what the
     source expressed that the model does not.
     """
     if temperature_units not in get_args(ErgTemperatureUnits.__value__):
         msg = f'temperature_units must be "C" or "K", not {temperature_units!r}'
         raise ValueError(msg)
+    offsets = None if flatten is None else checked_offsets(flatten)
     collector = DiagnosticCollector(
         source=str(path),
         strict=strict,
@@ -3217,7 +3278,9 @@ def read_erg_into(
             "ERG_MODEL_NAME",
             f"the file declares model '{parsed.name}'; it was read into '{model.name}'",
         )
-    builder = _Builder(model, collector, prop_env=prop_env, temperature_units=temperature_units)
+    builder = _Builder(
+        model, collector, prop_env=prop_env, temperature_units=temperature_units, offsets=offsets
+    )
     builder.run(parsed)
     collector._deferred = builder.deferred
     collector.report()
