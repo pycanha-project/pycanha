@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import (
     ActiveSide,
@@ -79,13 +80,15 @@ def corpus() -> tuple[GeometryModel, DiagnosticCollector]:
 def test_every_supported_primitive_is_built(corpus: tuple) -> None:
     """Nine shell-coordinate primitives and ten by-points ones, all present."""
     model, _ = corpus
-    for name in ("SCS_DISC", "SCS_CYL", "SCS_CONE", "SCS_SPHERE", "SCS_RECT", "SCS_PARA"):
+    for name in ("SCS_DISC", "SCS_CYL", "SCS_CONE", "SCS_SPHERE", "SCS_PARA"):
         assert isinstance(model.get_item(name), GeometryItem), name
     assert isinstance(model.get_item("SCS_TRAP"), GeometryItem)
     for name in ("PT_TRIANGLE", "PT_RECT", "PT_QUAD", "PT_DISC", "PT_CYL", "PT_CONE"):
         assert isinstance(model.get_item(name), GeometryItem), name
     for name in ("PT_SPHERE", "PT_PARA"):
         assert isinstance(model.get_item(name), GeometryItem), name
+    # A flat shell numbered with an increment per direction is one shell per row.
+    assert isinstance(model.get_group("SCS_RECT"), GeometryGroup)
     # The four that have no single-primitive reading become groups of faces.
     assert isinstance(model.get_group("SCS_BOX"), GeometryGroup)
     assert isinstance(model.get_group("SCS_PRISM"), GeometryGroup)
@@ -149,7 +152,8 @@ def test_primitive_geometry_is_numerically_right(corpus: tuple) -> None:
         math.pi * 0.2 * math.hypot(0.2, 0.4)
     )
 
-    assert model.get_item("SCS_RECT").primitive.surface_area() == pytest.approx(0.2 * 0.3)
+    rows = model.get_group("SCS_RECT").children
+    assert sum(row.primitive.surface_area() for row in rows) == pytest.approx(0.2 * 0.3)
 
     # A half cone (angmax 180) of semi-angle 30, between heights 0.05 and 0.25
     # measured from the apex: pi * (r1 + r2) * slant, halved.  ``SEMI`` is 30
@@ -214,9 +218,9 @@ def surface_constructors(source: Path, model: GeometryModel) -> dict[str, str]:
     for item in model.children_recursive():
         if not isinstance(item, GeometryItem) or isinstance(item.primitive, CUT_ONLY):
             continue
-        constructor = built.get(item.name)
-        if constructor is not None:
-            found.setdefault(constructor, item.name)
+        name = re.sub(r"_row\d+$", "", item.name)
+        if name in built:
+            found.setdefault(built[name], name)
     return found
 
 
@@ -301,11 +305,13 @@ def test_a_single_thickness_is_split_between_two_active_sides(corpus: tuple) -> 
 
 
 def test_both_mesh_forms_produce_the_cuts_they_describe(corpus: tuple) -> None:
-    mesh = corpus[0].get_item("SCS_RECT").thermal_mesh
-    # Three faces with each one twice the last: 1 : 2 : 4 of a total 7.
-    assert list(mesh.dir1_mesh) == pytest.approx([0.0, 1 / 7, 3 / 7, 1.0])
-    # meshPositions are the interior cuts, given directly.
-    assert list(mesh.dir2_mesh) == pytest.approx([0.0, 0.25, 0.5, 0.75, 1.0])
+    rows = corpus[0].get_group("SCS_RECT").children
+    for row in rows:
+        # Three faces with each one twice the last: 1 : 2 : 4 of a total 7.
+        assert list(row.thermal_mesh.dir1_mesh) == pytest.approx([0.0, 1 / 7, 3 / 7, 1.0])
+    # meshPositions are the interior cuts, given directly: rows end at 0.25,
+    # 0.5, 0.75 and 1 of a side 0.3 long.
+    assert [row.primitive.p3[1] for row in rows] == pytest.approx([0.075, 0.15, 0.225, 0.3])
 
 
 def test_faces_are_numbered_with_direction_one_fastest(corpus: tuple) -> None:
@@ -571,7 +577,7 @@ def test_a_half_space_cuts_away_one_side_of_its_plane(
         tmp_path, HALF_SPACE_CUT.replace("sense = -1", sense), "KEEPER + HALVED"
     )
     assert not diagnostics.codes()
-    cut = model.get_cut_group("HALVED")
+    cut = found(model.get_cut_group("HALVED"))
     # A spherical cap of height h on a sphere of radius R has area 2 pi R h.
     area = float(mesh_ops.compute_areas(cut.mesh).sum())
     assert area == pytest.approx(2 * math.pi * 0.2 * kept_height, rel=1e-3)
@@ -580,18 +586,21 @@ def test_a_half_space_cuts_away_one_side_of_its_plane(
     assert "PLANE_CUTTER" not in names(model)
 
 
-def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -> None:
-    """A `sense = 1` cut inverts what a cut means, and there is no way to say it."""
+def test_a_cut_with_both_senses_leaves_a_ring(corpus: tuple) -> None:
+    """Between radii 0.03 and 0.08, each a polygon of 64 sides."""
+    ring = found(corpus[0].get_cut_group("KEPT"))
+    area = 32 * math.sin(math.tau / 64) * (0.08**2 - 0.03**2)
+    assert float(mesh_ops.compute_areas(ring.mesh).sum()) == pytest.approx(area, rel=1e-5)
+
+
+def test_a_cut_keeps_what_the_cutter_encloses(tmp_path: Path) -> None:
+    """`sense = 1` leaves the disc a cylinder of radius 0.1 cuts out of the plate."""
     model, diagnostics = build(tmp_path, KEEPING_CUT, "KEEPER + PUNCHED")
-    refusals = [note for note in diagnostics if note.code == "ERG_CUTTER_SENSE"]
-    assert len(refusals) == 1
-    assert refusals[0].severity.value == "error"
-    assert "KEEP_CUTTER" in refusals[0].message
-    # The 0.4 x 0.4 target survives, uncut and undrilled.
-    assert model.get_item("KEPT_TARGET").primitive.surface_area() == pytest.approx(0.16)
-    assert not [
-        child for child in model.children_recursive() if isinstance(child, GeometryGroupCutted)
-    ]
+    assert not diagnostics.codes() - {"ERG_NO_NODE_NUMBERS"}
+    kept = found(model.get_cut_group("PUNCHED"))
+    # A cutter's round side is a polygon of 64 sides inscribed in the circle.
+    area = 32 * math.sin(math.tau / 64) * 0.1**2
+    assert float(mesh_ops.compute_areas(kept.mesh).sum()) == pytest.approx(area, rel=1e-5)
 
 
 def test_a_node_without_geometry_has_nowhere_to_go(tmp_path: Path) -> None:
@@ -610,7 +619,7 @@ def test_a_removed_face_is_an_error_because_the_area_is_wrong(tmp_path: Path) ->
     assert len(edits) == 1
     assert edits[0].severity.value == "error"
     # The whole 0.4 x 0.4 rectangle is still there, which is what the error says.
-    assert model.get_item("HOLED").primitive.surface_area() == pytest.approx(0.16)
+    assert found(model.get_item("HOLED")).primitive.surface_area() == pytest.approx(0.16)
 
 
 def test_the_corpus_drops_no_geometry_at_all(corpus: tuple) -> None:

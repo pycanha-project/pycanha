@@ -1,3 +1,6 @@
+import gc
+from collections.abc import Callable
+
 import pytest
 
 import pycanha as pc
@@ -109,6 +112,75 @@ def test_general_formula_updates_value_on_apply() -> None:
     assert history == ["general_formula"]
     assert formula.get_value() == pytest.approx(42.0)
     assert tmm.nodes.get_qi(1) == pytest.approx(42.0)
+
+
+def test_a_general_formula_runs_at_its_place() -> None:
+    tmm = build_basic_tm().tmm
+    formulas = tmm.formulas
+    tmm.parameters.add_parameter("k", 1.0)
+    formulas.add_general_formula("QI10", update=lambda _: 10.0 * tmm.nodes.get_C(10))
+    formulas.add_formula("C10", "k")
+
+    formulas.apply_formulas()
+    tmm.parameters.set_parameter("k", 5.0)
+    formulas.apply_formulas()
+    # It runs before the formula of C10, so it reads the C of the last time.
+    assert tmm.nodes.get_qi(10) == pytest.approx(10.0)
+
+    formulas.move_formula_to_end("QI10")
+    formulas.apply_formulas()
+    assert tmm.nodes.get_qi(10) == pytest.approx(50.0)
+
+
+def test_general_formulas_lists_the_ones_in_use() -> None:
+    formulas = build_basic_tm().tmm.formulas
+    formulas.add_general_formula("QI10", update=lambda _: 1.0, name="heater")
+    formulas.add_general_formula("QI20", update=lambda _: 2.0)
+    formulas.add_formula("QI25", 3.0)
+    assert [formula.name for formula in formulas.general_formulas] == ["heater", "QI20"]
+
+    # Another formula on the same entity is not the general one.
+    formulas.remove_formula("QI20")
+    formulas.add_formula("QI20", 4.0)
+    assert [formula.name for formula in formulas.general_formulas] == ["heater"]
+
+
+def _with_a_solve(tm: pc.ThermalModel) -> None:
+    run_transient_solver(tm)
+
+
+def _with_a_callback(tm: pc.ThermalModel) -> None:
+    def after_timestep(_: object) -> None:
+        assert tm.name
+
+    tm.callbacks.after_timestep = after_timestep
+    run_transient_solver(tm)
+
+
+def _with_a_general_formula(tm: pc.ThermalModel) -> None:
+    tm.tmm.formulas.add_general_formula("QI10", update=lambda _: tm.tmm.nodes.get_T(15) * 0.0)
+    run_transient_solver(tm)
+
+
+@pytest.mark.parametrize("use", [_with_a_solve, _with_a_callback, _with_a_general_formula])
+def test_a_dropped_model_is_freed(use: Callable[[pc.ThermalModel], None]) -> None:
+    # Counted among the objects alive: a weak reference is cleared before a
+    # cycle is freed, so a dead one would not prove it.
+    kinds = (
+        pc.ThermalModel,
+        pm.ThermalMathematicalModel,
+        pc.gmm.GeometryModel,
+        pc.parameters.Formulas,
+    )
+
+    def alive() -> int:
+        gc.collect()
+        gc.collect()
+        return sum(isinstance(item, kinds) for item in gc.get_objects())
+
+    before = alive()
+    use(build_basic_tm())
+    assert alive() == before
 
 
 def test_after_timestep_receives_callback_context() -> None:

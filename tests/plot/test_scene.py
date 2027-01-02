@@ -7,6 +7,7 @@ import pycanha as pc
 from pycanha import gmm
 from pycanha.plot.picking import item_map, owning_item
 from pycanha.plot.scene import Scene, face_items
+from tests.narrow import found
 
 
 def _two_panel_model() -> pc.ThermalModel:
@@ -105,8 +106,8 @@ def test_face_items_claims_both_faces_of_every_face(scene: Scene) -> None:
 def test_a_cut_away_item_owns_no_cells() -> None:
     model = _cut_away_model().gmm
     scene = Scene(model)
-    target = model.get_item("target")
-    plain = model.get_item("plain")
+    target = found(model.get_item("target"))
+    plain = found(model.get_item("plain"))
 
     assert scene.cells_of_item(target.id).size == 0
     assert scene.item_ids == [plain.id]
@@ -126,7 +127,7 @@ def test_empty_model_yields_no_cells() -> None:
 def test_face_items_of_a_bare_mesh() -> None:
     # Geometry ids come from a global counter, so read them off the model.
     model = _two_panel_model().gmm
-    expected = [model.get_item(name).id for name in ("a", "b")]
+    expected = [found(model.get_item(name)).id for name in ("a", "b")]
     assert np.array_equal(face_items(model.mesh), np.repeat(expected, 4))
 
 

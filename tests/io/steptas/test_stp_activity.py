@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import GeometryItem, GeometryModel
 from pycanha.gmm.materials import BulkMaterial, OpticalMaterial
@@ -57,7 +58,7 @@ def read_back(path: Path) -> tuple[ThermalMesh, DiagnosticCollector]:
     """Read a one-surface file, returning its mesh and the diagnostics."""
     model = GeometryModel("back")
     diagnostics = model.io.read_steptas(path, on_diagnostic=quiet)
-    return model.get_item("PLATE").thermal_mesh, diagnostics
+    return found(model.get_item("PLATE")).thermal_mesh, diagnostics
 
 
 # -- reading: the conductive activity is inferred ---------------------------

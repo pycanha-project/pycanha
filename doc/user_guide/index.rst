@@ -14,6 +14,7 @@ Reading and writing model files has its own section,
    model_construction
    geometry
    conduction
+   radiation
    steady_state
    transient
    parameters_formulas

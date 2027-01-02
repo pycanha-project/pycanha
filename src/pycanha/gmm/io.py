@@ -22,7 +22,7 @@ from pycanha.io.steptas import reader as steptas_reader
 from pycanha.io.steptas import writer as steptas_writer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     import pycanha_core as pcc
@@ -50,6 +50,7 @@ class GeometryIo:
         prop_env: str | None = None,
         relocate_includes: bool = False,
         temperature_units: ErgTemperatureUnits = "C",
+        flatten: Mapping[str, int] | None = None,
     ) -> DiagnosticCollector:
         """Load ESATAN geometry into this model, in place.
 
@@ -73,6 +74,11 @@ class GeometryIo:
         scale the tables' temperature axis is in.  Any other value raises
         ``ValueError``.
 
+        ``flatten`` is the number to add to the nodes of each sub-model, as in
+        :meth:`pycanha.io.ESATANReader.parse_analysis_file`.  Without it, the
+        names of the sub-models are dropped, and two of them that use one node
+        number share that node.
+
         The format carries modelling concepts this one does not, so anything
         that cannot be represented is skipped and reported rather than guessed
         at.  The returned collector holds every such report, each with a stable
@@ -87,6 +93,7 @@ class GeometryIo:
             prop_env=prop_env,
             relocate_includes=relocate_includes,
             temperature_units=temperature_units,
+            flatten=flatten,
         )
 
     def write_esatan_erg(

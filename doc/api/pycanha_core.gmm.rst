@@ -122,6 +122,10 @@ Model structure
    :show-inheritance:
    :exclude-members: __dict__, __weakref__, __module__
 
+.. autoclass:: CutSense
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
+
 .. autoclass:: GeometryGroupCutted
    :members:
    :special-members: __init__

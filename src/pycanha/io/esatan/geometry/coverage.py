@@ -119,8 +119,8 @@ _INVENTORY: Mapping[str, _Entry] = {
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
         "structure",
-        "keeps what a closed cutter encloses; a flat shell cuts with either sense",
-        status="unsupported",
+        "the default of the format; keeps what a closed cutter encloses",
+        status="supported",
     ),
     "cut with a planar cutter": _Entry(
         "structure",
@@ -164,15 +164,18 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "ndeltaY_X (per direction)": _Entry(
         "nodes",
-        "exact when one step reproduces the pair (d2 = d1 * n1, one row or one column); "
-        "otherwise the first value is used",
+        "exact when one step reproduces the pair (d2 = d1 * n1, one row or one column), and "
+        "on a rectangle or a quadrilateral, read as one shell per row; the first value is "
+        "used on other shapes",
         status="lossy",
     ),
     "face order within a surface": _Entry(
         "nodes", "direction 1 varies fastest, as STEP-TAS does", status="supported"
     ),
     # -- per-side attributes
-    "side1 / side2 Active|Inactive": _Entry("attribute", status="supported"),
+    "side1 / side2 Active|Inactive": _Entry(
+        "attribute", "a shell with both sides Inactive is left out", status="supported"
+    ),
     "side1 / side2 Radiative|Conductive": _Entry(
         "attribute", "a mesh carries one activity per calculation", status="supported"
     ),
@@ -190,12 +193,7 @@ _INVENTORY: Mapping[str, _Entry] = {
     "bulk / bulkY": _Entry("attribute", status="supported"),
     "label1 / label2": _Entry("attribute", status="dropped"),
     "criticality1 / criticality2": _Entry("attribute", status="dropped"),
-    "model1 / model2 (sub-model)": _Entry(
-        "attribute",
-        "the most valuable loss for correlating results; two sub-models on one node "
-        "number are an error",
-        status="dropped",
-    ),
+    "model1 / model2 (sub-model)": _Entry("attribute", status="dropped"),
     "analysis_type Finite Element": _Entry(
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
     ),

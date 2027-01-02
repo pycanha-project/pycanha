@@ -151,17 +151,6 @@ def test_side_labels_and_through_thickness_are_kept_as_warnings(tmp_path: Path) 
     assert severities == {Severity.WARNING}
 
 
-def test_a_cut_that_keeps_the_inside_is_kept(tmp_path: Path) -> None:
-    _, report, deferred = read(
-        tmp_path,
-        _PLATES + "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.2, hmin = -1.0, hmax = 1.0);\n"
-        "GEOMETRY X;\nX = P - C;",
-    )
-    (cut,) = deferred.keep_inside_cuts
-    assert (cut.name, cut.cutter, cut.arguments["sense"]) == ("X", "C", 1)
-    assert "ERG_CUTTER_SENSE" in report.codes()
-
-
 def test_non_geometric_nodes_and_solids_are_kept(tmp_path: Path) -> None:
     _, report, deferred = read(
         tmp_path,

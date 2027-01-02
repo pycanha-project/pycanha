@@ -105,7 +105,8 @@ same temperatures and differ in time and memory:
        ``LU`` or ``CHOLESKY``. Cholesky needs a model without radiative
        couplings; ``AUTO`` picks it for such a model when the backend has it.
    * - ``threads``
-     - Threads of the PARDISO and LAPACK calls; 0 keeps MKL's setting.
+     - Threads of this solver and of the formulas it runs; 0 (default) takes
+       the count of the process, see `Threads`_.
 
 .. code-block:: python
 
@@ -165,6 +166,47 @@ final temperatures.
 couplings or capacities during ``solve()``. The constant part of the matrix is
 then built once per ``solve()``. The promise is not checked: a change during
 the run gives wrong results.
+
+.. _relaxation:
+
+Models that oscillate
+---------------------
+
+Couplings and loads that depend on the temperatures are evaluated at the
+temperatures of the previous pass. When they change steeply, the temperatures can
+jump from one side of the solution to the other without converging. The solvers
+detect it and take only a part of each change. On models that converge by
+themselves nothing changes.
+
+Two settings control it:
+
+.. code-block:: python
+
+   solver.relaxation_mode = solvers.RelaxationMode.ADAPTIVE   # default
+   solver.relaxation = 0.5                                    # factor of the first pass
+
+``ADAPTIVE`` estimates the factor from the last two changes. ``FIXED`` uses
+``relaxation`` in every pass, and with its default of 1 there is no damping. The
+converged temperatures do not depend on the factor.
+``solver.report().min_relaxation`` gives the smallest one used.
+
+The transient solver has the same settings, for the iterations of each timestep.
+
+Threads
+-------
+
+The number of threads is set for the whole process:
+
+.. code-block:: python
+
+   pc.set_threads(4)       # everything
+   pc.set_threads(0)       # back to the defaults
+
+``pc.set_solver_threads`` sets only the solvers and the formulas, and
+``pc.set_application_threads`` only the rest: cuts of the geometry, the TMM built
+from it and the radiative couplings. By default the solvers use the physical
+cores, and the rest every logical core. The ``threads`` setting of a solver
+overrides the first count for that solver.
 
 Re-using the solver
 -------------------

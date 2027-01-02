@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import (
     ActiveSide,
@@ -293,24 +294,36 @@ def test_a_cut_with_several_targets_survives_as_one_expression(tmp_path: Path) -
     )
 
 
-def test_a_cutter_is_written_with_the_sense_that_removes_material(tmp_path: Path) -> None:
-    """The format's default keeps what the cutter encloses, which is refused here."""
+@pytest.mark.parametrize("sense", [-1, 1])
+def test_a_cutter_keeps_its_sense(tmp_path: Path, sense: int) -> None:
+    """The hole and the disc a cylinder of radius 0.5 makes in a 4 x 4 plate."""
     body = (
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmin = -2.0, xmax = 2.0, ymin = -2.0, "
         "ymax = 2.0, opt1 = Paint, opt2 = Paint);\n"
         "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmin = -1.0, hmax = 1.0, "
-        "sense = -1, opt1 = Paint, opt2 = Paint);\n"
+        f"sense = {sense}, opt1 = Paint, opt2 = Paint);\n"
         "GEOMETRY X;\nX = P - C;\nM = X;\n"
     )
-    source = tmp_path / "source.erg"
-    source.write_text(f"BEGIN_MODEL M\n{_PAINT}{body}\nEND_MODEL\n", encoding="utf-8")
-    out = tmp_path / "written.erg"
-    read(source).io.write_esatan_erg(out, name="M", on_diagnostic=lambda _note: None)
-    assert "sense = -1" in out.read_text(encoding="utf-8")
+    _, second = round_trip(tmp_path, body)
+    # A cutter's round side is a polygon of 64 sides inscribed in the circle.
+    disc = 32 * math.sin(math.tau / 64) * 0.5**2
+    left = disc if sense == 1 else 16.0 - disc
+    assert float(mesh_ops.compute_areas(second.mesh).sum()) == pytest.approx(left, rel=1e-5)
 
-    again = GeometryModel("BACK")
-    diagnostics = again.io.read_esatan_erg(out, on_diagnostic=lambda _note: None)
-    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+
+def test_a_shell_with_both_sides_off_is_written_as_one_that_blocks_rays(tmp_path: Path) -> None:
+    """It blocks rays in the model, and "Inactive" twice would take it out of the file's."""
+    mesh = ThermalMesh()
+    mesh.radiative_active_side = ActiveSide.NONE
+    mesh.conductive_active_side = ActiveSide.NONE
+    square = pcc.gmm.Rectangle(corner(0.0, 0.0, 0.0), corner(1.0, 0.0, 0.0), corner(0.0, 1.0, 0.0))
+    model = GeometryModel("M")
+    model.add(GeometryItem("SCREEN", square, mesh))
+    out = tmp_path / "written.erg"
+    model.io.write_esatan_erg(out, name="M", on_diagnostic=lambda _note: None)
+
+    screen = items(read(out))["SCREEN"].thermal_mesh
+    assert not any(screen.is_radiative_active(side) for side in (1, 2))
 
 
 #: A 4 x 4 plate with a prism straddling it, base triangle 2 x 2 at the corner.
@@ -346,8 +359,7 @@ def test_a_prism_cutter_is_written_as_the_four_points_that_define_it(tmp_path: P
     assert "SHELL_TRIANGULAR_PRISM" in text
     for corner in ("[1.0, 1.0, -1.0]", "[3.0, 1.0, -1.0]", "[1.0, 3.0, -1.0]", "[1.0, 1.0, 1.0]"):
         assert corner in text, corner
-    # Written as a tool, not as geometry: the default sense keeps what the
-    # cutter encloses, and reading that back is refused.
+    # The default sense would keep what the prism encloses.
     assert "sense = -1" in text
 
 
@@ -364,7 +376,7 @@ def test_a_prism_cutter_removes_the_same_material_after_a_round_trip(tmp_path: P
     tool = cut.cutters[0]
     assert isinstance(tool.primitive, pcc.gmm.TriangularPrism)
 
-    before = float(mesh_ops.compute_areas(first.get_cut_group("X").mesh).sum())
+    before = float(mesh_ops.compute_areas(found(first.get_cut_group("X")).mesh).sum())
     after = float(mesh_ops.compute_areas(cut.mesh).sum())
     assert before == pytest.approx(4.0 * 4.0 - 0.5 * 2.0 * 2.0)
     assert after == pytest.approx(before, rel=FORMAT_PRECISION)
@@ -460,8 +472,8 @@ def test_a_dual_composition_keeps_the_two_sides_apart(tmp_path: Path) -> None:
     _, second = round_trip(tmp_path, body)
     mesh = items(second)["R"].thermal_mesh
     assert (mesh.side1_thick, mesh.side2_thick) == pytest.approx((0.001, 0.003))
-    assert mesh.side1_material.name == "Alu"
-    assert mesh.side2_material.name == "Steel"
+    assert found(mesh.side1_material).name == "Alu"
+    assert found(mesh.side2_material).name == "Steel"
 
 
 def test_a_single_thickness_survives_being_halved_and_put_back(tmp_path: Path) -> None:
@@ -547,4 +559,7 @@ def test_the_feature_model_survives_a_write_intact() -> None:
         assert after[name].primitive.surface_area() == pytest.approx(
             item.primitive.surface_area(),
             rel=CONE_PRECISION if is_cone else FORMAT_PRECISION,
+            # The width of a split shell's row is the difference of two rounded
+            # corners: seven decimals, over the 0.1 its rows are long here.
+            abs=1e-8,
         ), name

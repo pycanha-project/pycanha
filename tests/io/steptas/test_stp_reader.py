@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import (
     ActiveSide,
@@ -236,7 +237,7 @@ def test_optical_properties_are_rebuilt_from_the_material_table(corpus: tuple) -
     leave the surface far too specular.
     """
     model, _ = corpus
-    optical = item(model, "SCS_CYL").thermal_mesh.side2_optical
+    optical = found(item(model, "SCS_CYL").thermal_mesh.side2_optical)
     assert optical.name == "Mirror"
     ir_emiss, ir_spec, ir_transm, solar_absorb, solar_spec, solar_transm = (
         optical.th_optical_properties
@@ -249,7 +250,7 @@ def test_optical_properties_are_rebuilt_from_the_material_table(corpus: tuple) -
 def test_bulk_properties_keep_the_argument_order_straight(corpus: tuple) -> None:
     """Density, specific heat and conductivity, two of which are transposed."""
     model, _ = corpus
-    bulk = item(model, "SCS_CYL").thermal_mesh.side1_material
+    bulk = found(item(model, "SCS_CYL").thermal_mesh.side1_material)
     assert bulk.name == "Alu"
     assert bulk.density == pytest.approx(2700.0)
     assert bulk.specific_heat == pytest.approx(900.0)

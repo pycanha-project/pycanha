@@ -4,6 +4,7 @@ from typing import Any
 import h5py
 import numpy as np
 import pytest
+from tests.narrow import found
 
 import pycanha as pc
 
@@ -22,6 +23,22 @@ def test_esatan_reader_populates_model(engine: str) -> None:
     assert tmm.nodes.num_diff_nodes == 100
     assert tmm.nodes.num_bound_nodes == 2
     assert tmm.nodes.get_T(1000) == pytest.approx(263.15)
+
+
+@pytest.mark.parametrize("engine", ["cpp", "python"])
+def test_what_a_tmd_gives_is_signed_as_read_from_a_file(engine: str) -> None:
+    tmm = pc.ThermalModel("signed").tmm
+    pc.io.ESATANReader(tmm).read_tmd(str(FIXTURE), engine=engine, verbose=False)
+
+    reader = pc.parameters.Origin.ESATAN_TMM_READER
+    assert tmm.nodes.source(1000, pc.tmm.NodeAttribute.T) is reader
+    owners = found(tmm.nodes.owners(1000))
+    assert owners.file
+    assert not owners.user
+    for couplings in (tmm.conductive_couplings, tmm.radiative_couplings):
+        arrays = couplings.to_arrays()
+        pair = int(arrays[0][0]), int(arrays[1][0])
+        assert couplings.source(*pair) is reader
 
 
 def test_esatan_reader_rejects_unknown_engine() -> None:
@@ -281,3 +298,100 @@ def test_default_engine_is_python(tmp_path: Path) -> None:
     )
     model = pc.ThermalModel.from_esatan_tmd(str(path))
     assert model.tmm.radiative_couplings.get_coupling_value(1, 99) == pytest.approx(0.1)
+
+
+def _write_chain(path: Path, **options: Any) -> None:
+    """1 - 2 - 99, with two parallel conductors between 1 and 2 (0.8 W/K in all)."""
+    _write_tmd(
+        path,
+        nodes=[1, 2, 99],
+        types="DDB",
+        columns={"Temperature": [20.0, 10.0, -270.0]},
+        gl=[(1, 2, 1, 0.5), (2, 1, 2, 0.3), (2, 3, 1, 1.0)],
+        gr=[(1, 3, 1, 0.1)],
+        **options,
+    )
+
+
+def _warnings() -> list[str]:
+    return [r.message for r in pc.log.records(200) if r.level is pc.LogLevel.WARN]
+
+
+def test_reading_a_file_twice_does_not_add_its_conductors_again(tmp_path: Path) -> None:
+    path = tmp_path / "twice.TMD"
+    _write_chain(path)
+    tm = pc.ThermalModel("twice")
+    tm.read_tmd(path)
+    tm.read_tmd(path)
+    gl, gr = tm.tmm.conductive_couplings, tm.tmm.radiative_couplings
+    assert gl.get_coupling_value(1, 2) == pytest.approx(0.8)
+    assert gl.get_coupling_value(2, 99) == pytest.approx(1.0)
+    assert gr.get_coupling_value(1, 99) == pytest.approx(0.1)
+
+
+def test_a_file_replaces_the_couplings_of_a_deck_but_not_the_user_s(tmp_path: Path) -> None:
+    path = tmp_path / "over.TMD"
+    _write_chain(path)
+    tm = pc.ThermalModel("over")
+    pc.io.ESATANReader(tm).parse_analysis_text(
+        "$NODES\nD1, T = 5.0, C = 7.0;\nD2, T = 5.0;\nB99, T = 0.0;\n"
+        "$CONDUCTORS\nGL(1,2) = 4.0;\nGR(1,99) = 0.4;\n"
+    )
+    tm.tmm.conductive_couplings.add_coupling(2, 99, 6.0)
+    pc.log.clear_records()
+    tm.read_tmd(path)
+    gl, gr = tm.tmm.conductive_couplings, tm.tmm.radiative_couplings
+    assert gl.get_coupling_value(1, 2) == pytest.approx(0.8)
+    assert gr.get_coupling_value(1, 99) == pytest.approx(0.1)
+    assert gl.get_coupling_value(2, 99) == pytest.approx(6.0)
+    # The nodes stay as they were, and the log says so.
+    assert tm.tmm.nodes.get_T(1) == pytest.approx(278.15)
+    assert tm.tmm.nodes.get_C(1) == pytest.approx(7.0)
+    assert [m for m in _warnings() if m.startswith("TMD")] == [
+        "TMD: 3 of 3 nodes of over.TMD are already in the model and keep their type, temperature, "
+        "capacity and loads; only their conductors are read: 1, 2, 99"
+    ]
+
+
+def test_new_nodes_are_read_next_to_the_ones_of_the_model(tmp_path: Path) -> None:
+    path = tmp_path / "next.TMD"
+    _write_chain(path)
+    tm = pc.ThermalModel("next")
+    tm.tmm.nodes.add_node(pc.tmm.Node(2))
+    panel = tm.tmm.nodes.add_submodel("panel")
+    tm.tmm.add_nodes(np.array([1]), submodel=panel)
+    pc.log.clear_records()
+    tm.read_tmd(path)
+    assert tm.tmm.nodes.get_T(1) == pytest.approx(293.15)
+    assert tm.tmm.nodes.get_T(2) == pytest.approx(0.0)
+    assert tm.tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(0.8)
+    # Node 1 of the submodel is another node.
+    assert ["1 of 3 nodes" in m for m in _warnings()] == [True]
+
+
+def test_quantities_that_the_file_lacks_are_named(tmp_path: Path) -> None:
+    path = tmp_path / "lacks.TMD"
+    _write_chain(path, all_columns=(*_ALL_COLUMNS[:1], *_ALL_COLUMNS[2:]))
+    pc.log.clear_records()
+    _read_python(path)
+    assert _warnings() == ["TMD: lacks.TMD does not have C: zero in the new nodes"]
+
+
+def test_a_file_without_tabs_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "tabs.TMD"
+    _write_chain(path)
+    with h5py.File(path, "a") as handle:
+        del handle["AnalysisSet1"].attrs["TAbs"]
+    tm = pc.ThermalModel("tabs")
+    with pytest.raises(ValueError, match="has no TAbs"):
+        tm.read_tmd(path)
+    assert tm.tmm.nodes.num_nodes == 0
+
+
+def test_the_engine_cannot_be_taken_for_verbose() -> None:
+    tm = pc.ThermalModel("engine")
+    text: Any = "cpp"
+    for read in (tm.read_tmd, tm.tmm.read_tmd, pc.io.ESATANReader(tm).read_tmd):
+        with pytest.raises(TypeError, match="verbose must be True or False"):
+            read(FIXTURE, text)
+    assert tm.tmm.nodes.num_nodes == 0

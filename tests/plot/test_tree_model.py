@@ -18,6 +18,7 @@ from pycanha.plot.tree_model import (
     Kind,
     build_tree,
 )
+from tests.narrow import found
 
 
 def _nested_model() -> pc.ThermalModel:
@@ -103,9 +104,9 @@ def test_a_model_without_a_name_still_gets_a_row(model: gmm.GeometryModel) -> No
 def test_item_ids_gather_the_whole_subtree(model: gmm.GeometryModel) -> None:
     root = build_tree(model)
     wing, cut = root.children
-    assert wing.item_ids == {model.get_item(name).id for name in ("A", "B")}
+    assert wing.item_ids == {found(model.get_item(name)).id for name in ("A", "B")}
     # A cutter is a row of its own, so hiding the cut group covers it too.
-    assert cut.item_ids == {model.get_item(name).id for name in ("plate", "hole")}
+    assert cut.item_ids == {found(model.get_item(name)).id for name in ("plate", "hole")}
     assert root.item_ids == wing.item_ids | cut.item_ids
 
 
@@ -136,8 +137,8 @@ def test_rows_carry_their_geometry_id(tree: GeometryTreeModel, model: gmm.Geomet
     root = tree.index(0, 0, QModelIndex())
     wing = tree.index(0, 0, root)
     panel = tree.index(0, 0, wing)
-    assert tree.data(panel, GEOMETRY_ID_ROLE) == model.get_item("A").id
-    assert tree.index_of(model.get_item("A").id) == panel
+    assert tree.data(panel, GEOMETRY_ID_ROLE) == found(model.get_item("A")).id
+    assert tree.index_of(found(model.get_item("A")).id) == panel
 
 
 def test_index_of_an_unknown_geometry_is_invalid(tree: GeometryTreeModel) -> None:
@@ -164,12 +165,12 @@ def test_a_row_greys_once_its_whole_subtree_is_hidden(
     panel_a = _node(tree, "A")
     assert not tree.is_hidden(wing)
 
-    state.hide([model.get_item("A").id])
+    state.hide([found(model.get_item("A")).id])
     assert tree.is_hidden(panel_a)
     # Half the group is still visible, so the group is not greyed yet.
     assert not tree.is_hidden(wing)
 
-    state.hide([model.get_item("B").id])
+    state.hide([found(model.get_item("B")).id])
     assert tree.is_hidden(wing)
 
 
@@ -179,7 +180,7 @@ def test_hiding_repaints_the_affected_rows(
     del qtbot
     changed: list[object] = []
     tree.dataChanged.connect(lambda *args: changed.append(args))
-    state.hide([model.get_item("A").id])
+    state.hide([found(model.get_item("A")).id])
     assert changed
 
 
@@ -191,7 +192,7 @@ def test_the_foreground_role_is_the_only_greying(
     panel = tree.index(0, 0, tree.index(0, 0, root))
     assert tree.data(panel, Qt.ItemDataRole.ForegroundRole) is None
 
-    state.hide([model.get_item("A").id])
+    state.hide([found(model.get_item("A")).id])
     brush = tree.data(panel, Qt.ItemDataRole.ForegroundRole)
     assert brush is not None
     assert brush.color() == Qt.GlobalColor.gray
@@ -240,10 +241,10 @@ def test_clearing_the_filter_collapses_back_to_the_top_level(panel: TreePanel) -
 def test_a_selected_row_is_opened_up_to_from_a_collapsed_tree(
     panel: TreePanel, state: ViewState, model: gmm.GeometryModel
 ) -> None:
-    index = panel.proxy.mapFromSource(panel.tree_model.index_of(model.get_item("A").id))
+    index = panel.proxy.mapFromSource(panel.tree_model.index_of(found(model.get_item("A")).id))
     assert not panel.view.isExpanded(index.parent())
 
-    state.selection = Selection(item_id=model.get_item("A").id)
+    state.selection = Selection(item_id=found(model.get_item("A")).id)
 
     assert panel.view.isExpanded(index.parent())
 
@@ -259,7 +260,7 @@ def test_expand_all_and_collapse_all_act_on_the_whole_subtree(
     assert panel.view.isExpanded(cut)
 
     # Only the subtree it was invoked on: the wing is left as it was.
-    wing = panel.proxy.mapFromSource(panel.tree_model.index_of(model.get_group("wing").id))
+    wing = panel.proxy.mapFromSource(panel.tree_model.index_of(found(model.get_group("wing")).id))
     dict(panel.context_actions(cut))["Collapse all"]()
     assert not panel.view.isExpanded(cut)
     assert panel.view.isExpanded(wing)
@@ -280,7 +281,7 @@ def test_expand_all_reopens_a_group_with_its_own_rows_closed(panel: TreePanel) -
 
 
 def test_a_leaf_row_is_offered_no_expanding(panel: TreePanel, model: gmm.GeometryModel) -> None:
-    leaf = panel.proxy.mapFromSource(panel.tree_model.index_of(model.get_item("A").id))
+    leaf = panel.proxy.mapFromSource(panel.tree_model.index_of(found(model.get_item("A")).id))
     panel.view.expandAll()
     labels = [label for label, _ in panel.context_actions(leaf)]
     assert labels == ["Hide", "Show", "Show only"]
@@ -289,32 +290,32 @@ def test_a_leaf_row_is_offered_no_expanding(panel: TreePanel, model: gmm.Geometr
 def test_the_context_menu_actions_hide_the_whole_subtree(
     panel: TreePanel, state: ViewState, model: gmm.GeometryModel
 ) -> None:
-    wing = panel.tree_model.index_of(model.get_group("wing").id)
+    wing = panel.tree_model.index_of(found(model.get_group("wing")).id)
     node = panel.tree_model.node(wing)
 
     state.hide(node.item_ids)
-    assert state.hidden == {model.get_item(name).id for name in ("A", "B")}
+    assert state.hidden == {found(model.get_item(name)).id for name in ("A", "B")}
 
     state.show_only(node.item_ids)
-    assert model.get_item("plate").id in state.hidden
-    assert model.get_item("A").id not in state.hidden
+    assert found(model.get_item("plate")).id in state.hidden
+    assert found(model.get_item("A")).id not in state.hidden
 
 
 def test_selecting_a_row_selects_that_geometry(
     panel: TreePanel, state: ViewState, model: gmm.GeometryModel
 ) -> None:
-    index = panel.proxy.mapFromSource(panel.tree_model.index_of(model.get_item("B").id))
+    index = panel.proxy.mapFromSource(panel.tree_model.index_of(found(model.get_item("B")).id))
     selection_model = panel.view.selectionModel()
     assert selection_model is not None
     selection_model.setCurrentIndex(index, selection_model.SelectionFlag.ClearAndSelect)
 
-    assert state.selection == Selection(item_id=model.get_item("B").id)
+    assert state.selection == Selection(item_id=found(model.get_item("B")).id)
 
 
 def test_a_pick_scrolls_the_owning_row_into_view(
     panel: TreePanel, state: ViewState, model: gmm.GeometryModel
 ) -> None:
-    state.selection = Selection(item_id=model.get_item("plate").id, face_id=0, node_number=1)
+    state.selection = Selection(item_id=found(model.get_item("plate")).id, face_id=0, node_number=1)
     selection_model = panel.view.selectionModel()
     assert selection_model is not None
 
@@ -339,7 +340,7 @@ def test_clearing_the_selection_clears_the_tree(panel: TreePanel, state: ViewSta
 def test_clicking_below_the_last_row_deselects(
     panel: TreePanel, state: ViewState, model: gmm.GeometryModel
 ) -> None:
-    state.selection = Selection(item_id=model.get_item("B").id)
+    state.selection = Selection(item_id=found(model.get_item("B")).id)
     viewport = panel.view.viewport()
     assert viewport is not None
     # Far below anything the tree drew, which is where "no row" lives.
@@ -355,11 +356,11 @@ def test_clicking_a_row_selects_it_even_when_it_is_already_current(
 ) -> None:
     # A 3D pick can move the selection while the tree's current row stays put,
     # and then a click on that row emits no currentChanged at all.
-    index = panel.proxy.mapFromSource(panel.tree_model.index_of(model.get_item("B").id))
+    index = panel.proxy.mapFromSource(panel.tree_model.index_of(found(model.get_item("B")).id))
     selection_model = panel.view.selectionModel()
     assert selection_model is not None
     selection_model.setCurrentIndex(index, selection_model.SelectionFlag.ClearAndSelect)
     state.selection = None
 
     panel.view.clicked.emit(index)
-    assert state.selection == Selection(item_id=model.get_item("B").id)
+    assert state.selection == Selection(item_id=found(model.get_item("B")).id)

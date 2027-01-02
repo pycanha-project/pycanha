@@ -1411,6 +1411,19 @@ wheels = [
 ]
 
 [[package]]
+name = "loguru"
+version = "0.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "win32-setctime", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/61/ce/b5bb93d4d9fc7a067f69140b3bb3782f6ad6360bc76e99b6e3d386cb1320/loguru-0.8.0.tar.gz", hash = "sha256:fb3e4623288e37700a0577f6e0ce776cc1860b5d95c657d67f07a2476b304867", size = 71232, upload-time = "2026-11-11T18:50:26.248Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c8/00/9ee7c8da7342b1a5524bca9d036f89e7d1d1e5a6345c9623763eeeac941f/loguru-0.8.0-py3-none-any.whl", hash = "sha256:e0fba09d6f76ba2d2f4bd1757122942f5a670c702e988b5efaeab99dacba0069", size = 69409, upload-time = "2026-11-11T18:50:24.148Z" },
+]
+
+[[package]]
 name = "markdown-it-py"
 version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1560,15 +1573,15 @@ wheels = [
 
 [[package]]
 name = "mkl"
-version = "2026.2.0"
+version = "2026.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "intel-openmp" },
     { name = "tbb" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/dc/51/3447e212ae3b09f3da7f0ae1b834aa452b8114cfffbb7a8f702715cb3706/mkl-2026.2.0-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:eaab1875ce9f47ab3c66d5632cef06baf768c05781f2f28847bdbc4343500ed7", size = 221067932, upload-time = "2026-10-16T12:37:17.127Z" },
-    { url = "https://files.pythonhosted.org/packages/31/bc/0e8380d982d353bad1f01d4828830563e53d309eeb38d5be3d6f519d83cb/mkl-2026.2.0-py2.py3-none-win_amd64.whl", hash = "sha256:5f2c187f0dda47efa19c1922cb3c8815924b8e5ed1613d28a3a69ec2327d4045", size = 185172289, upload-time = "2026-10-16T12:33:55.113Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/31/53bb8fd1098caaf2c634cae75a1abbc1d3c67089a085afa38eeea79f7ea7/mkl-2026.2.1-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:76322a3abf512594ab7b4e82cb72df91e4e5d195498769aa8b292373c1ddd6d1", size = 229090670, upload-time = "2026-11-12T15:02:49.435Z" },
+    { url = "https://files.pythonhosted.org/packages/47/db/8cad265c49b425e51dda3ba2fe7397f51ad0604cae0f5a129dfbc7f2ee92/mkl-2026.2.1-py2.py3-none-win_amd64.whl", hash = "sha256:96f9ee6a5f101801c56225bd6b7a4a82c95d3da1268d7bf952fa07d09992a619", size = 185223117, upload-time = "2026-11-12T15:03:42.019Z" },
 ]
 
 [[package]]
@@ -2295,7 +2308,7 @@ wheels = [
 
 [[package]]
 name = "pycanha"
-version = "0.24.0"
+version = "0.25.0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
@@ -2324,6 +2337,7 @@ doc = [
     { name = "sphinx-gallery" },
     { name = "trame" },
     { name = "trame-client" },
+    { name = "trame-pyvista" },
     { name = "trame-vtk" },
     { name = "trame-vuetify" },
 ]
@@ -2355,7 +2369,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "numpy", marker = "extra == 'doc'" },
     { name = "numpydoc", marker = "extra == 'doc'" },
-    { name = "pycanha-core", specifier = "==0.24.0" },
+    { name = "pycanha-core", specifier = "==0.25.0" },
     { name = "pydata-sphinx-theme", marker = "extra == 'doc'", specifier = ">=0.16" },
     { name = "pyside6-essentials", specifier = ">=6.8" },
     { name = "pyvista", specifier = ">=0.44" },
@@ -2367,6 +2381,7 @@ requires-dist = [
     { name = "sphinx-gallery", marker = "extra == 'doc'", specifier = ">=0.18" },
     { name = "trame", marker = "extra == 'doc'", specifier = ">=3.6" },
     { name = "trame-client", marker = "extra == 'doc'", specifier = "<3.13.3" },
+    { name = "trame-pyvista", marker = "extra == 'doc'", specifier = ">=0.3" },
     { name = "trame-vtk", marker = "extra == 'doc'", specifier = ">=2.8" },
     { name = "trame-vuetify", marker = "extra == 'doc'", specifier = ">=2.7" },
 ]
@@ -2389,24 +2404,24 @@ dev = [
 
 [[package]]
 name = "pycanha-core"
-version = "0.24.0"
+version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mkl", marker = "sys_platform != 'darwin'" },
     { name = "numpy" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/9e/4c0f4b7d2161d6c48101692dd5c2d6c999f1f68186ce72c085a076732392/pycanha_core-0.24.0.tar.gz", hash = "sha256:c3337a5f43b46e3c991e5a1ce94490e6d2dfca453d571584a278d8d00c665a19", size = 163770, upload-time = "2026-11-23T16:31:07.46Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/b8/64d2bdf1d9927815a970811e9dc785d41b7b9a97f8f97e957158642b7cb9/pycanha_core-0.25.0.tar.gz", hash = "sha256:eb9dc7b83c3d63e4b10ebe5e209c74033c71008107b126e84850d65171026ad4", size = 236119, upload-time = "2026-12-26T17:49:25.182Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/53/9cffb2fa8eea5a68e7a41303a477cdada4d09adcc6fcc6ef6255696c2361/pycanha_core-0.24.0-cp313-cp313-macosx_26_0_arm64.whl", hash = "sha256:2ef5ecad47af8206d69aa30a0515ebb4c6858b41bb88abe12ef2c6d1722ba069", size = 3738698, upload-time = "2026-11-23T16:30:50.235Z" },
-    { url = "https://files.pythonhosted.org/packages/fa/64/326faa1710dcd81549d0c3b7cf770a5e43aeeef127c6fdd58d31ad03fcaf/pycanha_core-0.24.0-cp313-cp313-manylinux_2_39_x86_64.whl", hash = "sha256:241c55fcf1face43d54a955da50ae5d916d1b81e202ceb361b546659636416fe", size = 6032889, upload-time = "2026-11-23T16:30:52.002Z" },
-    { url = "https://files.pythonhosted.org/packages/ef/8d/565dd7af76f3efe6a689143d44e290fe97167d0080bc9e2fd191195c70b1/pycanha_core-0.24.0-cp313-cp313-win_amd64.whl", hash = "sha256:496f566a8022cfa160adf0b9f5e883b63819cc5b393c969cb31dd3ef453392fa", size = 3010319, upload-time = "2026-11-23T16:30:54.091Z" },
-    { url = "https://files.pythonhosted.org/packages/4a/7d/0266a221381230f6d5bec6c9ef2010e77b6546a6f8d5961367db73c711e6/pycanha_core-0.24.0-cp314-cp314-macosx_26_0_arm64.whl", hash = "sha256:4a818b5fda689d0bca7ee5b82678e42c4cf7218ec2b46fd8e62b5d125bfac3d7", size = 3739816, upload-time = "2026-11-23T16:30:56.151Z" },
-    { url = "https://files.pythonhosted.org/packages/31/ee/84670527f61722fa8f5859b2d81a046721ba075d1762f93e7ad5d43e9fc5/pycanha_core-0.24.0-cp314-cp314-manylinux_2_39_x86_64.whl", hash = "sha256:82a4a9ad985d4ea6a6f9d1d7938d620735a6fbfc86391b0ec0b59f998f115bd4", size = 6033230, upload-time = "2026-11-23T16:30:58.031Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/66/29cd164360a2972c320750f17b9484341044c2b117441b8e54e2e3999878/pycanha_core-0.24.0-cp314-cp314-win_amd64.whl", hash = "sha256:84cba5619815daadcf92be3c8a83156a38850aca86093afbcb4ced8e97c00ff7", size = 3100440, upload-time = "2026-11-23T16:31:00.062Z" },
-    { url = "https://files.pythonhosted.org/packages/eb/cc/eee689c0c104613c7304d0569975198641932db271de3d510ec261a6df83/pycanha_core-0.24.0-cp315-cp315-macosx_26_0_arm64.whl", hash = "sha256:0efde6bad9446347278abc48fc5f7cc4ba273f08f63ee2cf3d7d7e507ce61bee", size = 3739640, upload-time = "2026-11-23T16:31:01.795Z" },
-    { url = "https://files.pythonhosted.org/packages/70/bb/71841b713d27e91bdde727da2d918664f2635bd91496b484dfdaf183e257/pycanha_core-0.24.0-cp315-cp315-manylinux_2_39_x86_64.whl", hash = "sha256:199d517355286be8f963c1f4bc6099a5570497b322c1c680a639bdc062cf6198", size = 6033080, upload-time = "2026-11-23T16:31:03.34Z" },
-    { url = "https://files.pythonhosted.org/packages/0d/3c/2fd0a85b5b44c5676a086a9f00ea9596cab854660ee96282b45e7930d2ab/pycanha_core-0.24.0-cp315-cp315-win_amd64.whl", hash = "sha256:ed28fd6f43b9298a59fd825ee0e0ba686c52562386d880e79a17d4653139013b", size = 3100614, upload-time = "2026-11-23T16:31:06.01Z" },
+    { url = "https://files.pythonhosted.org/packages/82/50/f1cf6a5a94aa20ad552034ae54eef68c0cdbfce284c395044bff45c04d3d/pycanha_core-0.25.0-cp313-cp313-macosx_26_0_arm64.whl", hash = "sha256:7892ccddad68467ab83b48767252aab549f89269061226c068bfeb73b8a8e3e5", size = 4477394, upload-time = "2026-12-26T17:49:09.241Z" },
+    { url = "https://files.pythonhosted.org/packages/13/bd/62f221c54d0f369a00b945812cf42e2146164e684bad48a5ce7b44524c39/pycanha_core-0.25.0-cp313-cp313-manylinux_2_39_x86_64.whl", hash = "sha256:8f38a838e1b3c9703c467f6f95434aea2bb3049f9a3859592dffb1394964ebb5", size = 6978802, upload-time = "2026-12-26T17:49:11.303Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/cd/7a0a46a4a4be885a9b4cd22439a49601e60b8c1a329618dab4112a3a6060/pycanha_core-0.25.0-cp313-cp313-win_amd64.whl", hash = "sha256:a3b8d22e27348a82068f6b7ba92b44d3c8be6e34ac02957f2cf7ff83936e3c42", size = 3627234, upload-time = "2026-12-26T17:49:13.032Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/ce/27bef60998881b740db9f8831d56869d38c672adace77d31a03f5b0ef3f9/pycanha_core-0.25.0-cp314-cp314-macosx_26_0_arm64.whl", hash = "sha256:824189ea5e8ea35f5940ebc1714e6e55253bffaf6aa624de8d2f6ff03841bd0d", size = 4477398, upload-time = "2026-12-26T17:49:14.587Z" },
+    { url = "https://files.pythonhosted.org/packages/71/81/d6b7d7c5477e886a9b113fcbf25b2bf44f73be4bc54c3210e2f36d3b39ce/pycanha_core-0.25.0-cp314-cp314-manylinux_2_39_x86_64.whl", hash = "sha256:3acb9b27fd459bdafbfb138088ed255782115a6853ea648428613d117fe529ac", size = 6979284, upload-time = "2026-12-26T17:49:16.364Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/7e/307238cf99c3cbace5dc9b860bd547de28a372fd48be782fa0d8003272d9/pycanha_core-0.25.0-cp314-cp314-win_amd64.whl", hash = "sha256:86d9dac788dc86e9ab0a485b5a63722cf8b763cac64c826a3bd0fb2c359dac8e", size = 3741952, upload-time = "2026-12-26T17:49:18.19Z" },
+    { url = "https://files.pythonhosted.org/packages/80/62/5a28efc8f113fcf5dbd4c41516553800b650cae2f8e4a450db6be35fd5e3/pycanha_core-0.25.0-cp315-cp315-macosx_26_0_arm64.whl", hash = "sha256:62ab50328fecdf6ef18b0f1c45d6a5aa90ea01fb19443498b902baad64783992", size = 4477145, upload-time = "2026-12-26T17:49:20.024Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/02/1f35b929029b577135e182e19d312c4d9f5128cea56dd3964ed94a93e3d0/pycanha_core-0.25.0-cp315-cp315-manylinux_2_39_x86_64.whl", hash = "sha256:f140fe3443d4aa81208404c95dea78e9abc17e944d23d6d450fdb48630ac3e47", size = 6979336, upload-time = "2026-12-26T17:49:21.995Z" },
+    { url = "https://files.pythonhosted.org/packages/73/1a/cd4fabcaa07a3a31516186dfc5144978a9bc09555376174ac50f08c41a60/pycanha_core-0.25.0-cp315-cp315-win_amd64.whl", hash = "sha256:e79647b6d02c66e596f12d87bacb527f1712dd0de28e2d002f0afbf955f8fe86", size = 3742029, upload-time = "2026-12-26T17:49:23.711Z" },
 ]
 
 [[package]]
@@ -3367,6 +3382,59 @@ wheels = [
 ]
 
 [[package]]
+name = "trame-dataclass"
+version = "2.2.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "loguru" },
+    { name = "trame-client" },
+    { name = "typing-extensions", marker = "python_full_version < '3.14'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/05/6b/ba44b13f09663df7e76865e4d829d435a80062fb926d98c059b5ef5f1b19/trame_dataclass-2.2.2.tar.gz", hash = "sha256:71a4887fa0f46147a661079f8d2b4e5cd80d68c752fe8afe8ba5332381a4fb99", size = 27160, upload-time = "2026-10-16T17:45:31.133Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/15/90/83eab5f5009ce36b35c2b963901725f7ad0b1368924dda08e915cc3a5587/trame_dataclass-2.2.2-py3-none-any.whl", hash = "sha256:528e45564d2f5c9f52bd299124371986ca92593365476abd42fc55b557d3183d", size = 35779, upload-time = "2026-10-16T17:45:29.51Z" },
+]
+
+[[package]]
+name = "trame-pyvista"
+version = "0.3.8"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyvista" },
+    { name = "trame" },
+    { name = "trame-client" },
+    { name = "trame-common" },
+    { name = "trame-dataclass" },
+    { name = "trame-rca" },
+    { name = "trame-server" },
+    { name = "trame-vtk" },
+    { name = "trame-vtklocal" },
+    { name = "trame-vuetify" },
+    { name = "wslink" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/85/ac/a1e9aab0bbfaffbdbdbd3c56bca331255fb0cbb61a568319204840c3d86e/trame_pyvista-0.3.8.tar.gz", hash = "sha256:86fea96d530a3680b98d5905f535fc0061070b9d322573da521ae44f149c0c9e", size = 132012, upload-time = "2026-12-22T03:20:50.09Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b4/d7/5d09785493527914c0585b53ba51a921b33ab21cef7c61c5a315ab7a3641/trame_pyvista-0.3.8-py3-none-any.whl", hash = "sha256:c30427e07e441c9a8397caa0e918241b456c0f6c0b3b5978282dfa18690c1d72", size = 44012, upload-time = "2026-12-22T03:20:48.937Z" },
+]
+
+[[package]]
+name = "trame-rca"
+version = "2.12.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "pillow" },
+    { name = "trame-client" },
+    { name = "trame-common" },
+    { name = "wslink" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6d/30/dafb8865657d9d8bcd971490d21a0c635290fda5f4625773f944765a86f2/trame_rca-2.12.0.tar.gz", hash = "sha256:dfc1971532bd2276e4c7e06d74fa70292deadf1861079c244eecd203b714db41", size = 86956, upload-time = "2026-11-12T17:58:28.624Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5c/ab/091390fd34027dc30d0e53ac1c17cc7d2ca9bcb9a9f7d4c3c11ab50931a0/trame_rca-2.12.0-py3-none-any.whl", hash = "sha256:24af610913aa98a31cac5b72bba662b339a98241a0a218edbf6c8e955ff2fc47", size = 102175, upload-time = "2026-11-12T17:58:26.954Z" },
+]
+
+[[package]]
 name = "trame-server"
 version = "3.12.5"
 source = { registry = "https://pypi.org/simple" }
@@ -3382,26 +3450,40 @@ wheels = [
 
 [[package]]
 name = "trame-vtk"
-version = "2.11.13"
+version = "2.11.17"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "trame-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b1/3f/5f0de0e1e58f6a1619c49bc20c6d846f1ef1b50c91ea9f7c4f6e6d983fe3/trame_vtk-2.11.13.tar.gz", hash = "sha256:912805cfa4628d490e006be168a6860098095216080bf3eecf5510b4f1fcab92", size = 831522, upload-time = "2026-06-30T16:24:30.56Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/53/17db0dbc4483533db6b6de079b24d2c7071faf0aa18a22f23874bb5b5f5b/trame_vtk-2.11.17.tar.gz", hash = "sha256:367ef96505f27d6a01c03cdc4a8fe3f8894998d2b6b623512ef07c1fe716caba", size = 829777, upload-time = "2026-09-22T14:40:15.687Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/50/c45c66473dfce955cd929554133e7c91587bd49384ba0a16506f94c1a75e/trame_vtk-2.11.13-py3-none-any.whl", hash = "sha256:374c7967875cebc49d3eb21a247725e0508a65864732a3e11d3aeece8f08a3dd", size = 853408, upload-time = "2026-06-30T16:24:28.657Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/f1/d9b1119bad9c3018b2cc801032447e0f5cf942859845a1eaf03aff9c0905/trame_vtk-2.11.17-py3-none-any.whl", hash = "sha256:8fe2adbe3b6888ad41cb4311421fbd850cece75a801bf8b5f7af5bdc6473bee4", size = 851988, upload-time = "2026-09-22T14:40:13.893Z" },
+]
+
+[[package]]
+name = "trame-vtklocal"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "packaging" },
+    { name = "trame" },
+    { name = "trame-common" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f0/e9/53d51c0235d5aa3c35b13c29b757ce24084c8dad0e95c14508b809c23b72/trame_vtklocal-1.9.0.tar.gz", hash = "sha256:0aa0fad6daea14a2b6da3b682b0b90f9369aace4934484b63ca9a7cbaf212def", size = 91692, upload-time = "2026-12-07T16:52:04.243Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7a/24/7ff643d92e1e1913974d29a642dd0ad36066ca0fcbcdc7a22ce7f690e8b4/trame_vtklocal-1.9.0-py3-none-any.whl", hash = "sha256:e1ae6b51bdbf7d9518798ae92be60de57a331fe0de89c17c196decc89b247d5c", size = 98129, upload-time = "2026-12-07T16:52:03.149Z" },
 ]
 
 [[package]]
 name = "trame-vuetify"
-version = "3.2.2"
+version = "3.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "trame-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d7/1a/1701aaf3450def4b17cb3580d0a340361065b1d258e156861eb83a8377f2/trame_vuetify-3.2.2.tar.gz", hash = "sha256:0e111ec5fdfed31e5c189eafb306f4f25aacd75527b3a5612bb5a4cacbb18d8b", size = 5107360, upload-time = "2026-04-28T13:22:53.684Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/5a/fd1403999499a7f8376abb63393b4e00fb2db42d19b180ff6e045ae920bf/trame_vuetify-3.3.0.tar.gz", hash = "sha256:cdef8316d7e7100a6a35aa6d76dd03263956041b534578ba9218f316ffc7d9f9", size = 6734562, upload-time = "2026-09-29T17:38:01.261Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ac/3a/0dbff3ce4fd9cc6076fce8ef714c33796bd25d08b3d249ca78ea458a85fd/trame_vuetify-3.2.2-py3-none-any.whl", hash = "sha256:b40ecfa30a675df4ce40d5161b9b6c040cfe5445599933c478a3359afbee91d3", size = 5134630, upload-time = "2026-04-28T13:22:51.132Z" },
+    { url = "https://files.pythonhosted.org/packages/db/77/a2479f57944ea1df8dd52cabdf00b1988dfc4c5b609f27573530fbc1cfc1/trame_vuetify-3.3.0-py3-none-any.whl", hash = "sha256:3a68a8457a439c1f2d456bfa1004091116a4c9988503f594fd44e980222773f2", size = 6794266, upload-time = "2026-09-29T17:37:58.449Z" },
 ]
 
 [[package]]
@@ -3563,6 +3645,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/bd/f4/c67440c7fb409a71b7404b7aefcd7569a9c0d6bd071299bf4198ae7a5d95/widgetsnbextension-4.0.15.tar.gz", hash = "sha256:de8610639996f1567952d763a5a41af8af37f2575a41f9852a38f947eb82a3b9", size = 1097402, upload-time = "2025-11-01T21:15:55.178Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3f/0e/fa3b193432cfc60c93b42f3be03365f5f909d2b3ea410295cf36df739e31/widgetsnbextension-4.0.15-py3-none-any.whl", hash = "sha256:8156704e4346a571d9ce73b84bee86a29906c9abfd7223b7228a28899ccf3366", size = 2196503, upload-time = "2025-11-01T21:15:53.565Z" },
+]
+
+[[package]]
+name = "win32-setctime"
+version = "1.2.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1a/e4/f0f252c65f9bf7c4042b1f707ef338d49f799da582234e1d3e6e2cfca291/win32_setctime-1.2.1.tar.gz", hash = "sha256:077b35471bf1ff1d71e165c919ddc0cecf51b8e1802f5d820d33a96e2f6717dd", size = 4983, upload-time = "2026-10-25T18:21:32.318Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/df/5593480bc1e932eeae28e4fa182ab68174edd0d77409ced3b6491d02d1d5/win32_setctime-1.2.1-py3-none-any.whl", hash = "sha256:a9edc685b35414bec69392c866ed82456ad125ac4a6a4b703ec1d8b462d4f477", size = 4215, upload-time = "2026-10-25T18:21:30.939Z" },
 ]
 
 [[package]]

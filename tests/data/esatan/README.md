@@ -71,6 +71,8 @@ In the order the file presents them:
   one turned and moved to stand vertical, and a small flat shell that cuts
   along the whole of its plane. Each cut crosses a row or a column of cells, so
   the surviving area says which side went.
+- **A cut that keeps the inside** (`KEPT`, 65 000) — a plate cut by a cylinder
+  with `sense = 1` and by a narrower one with `sense = -1`, which leaves a ring.
 - **Edits after the fact** (`EDITS`, 64 400 upwards) — a `TRANSLATE` into
   another name, which copies; a `DELETE_GEOMETRY` of one target of a cut; node
   numbers and a direction-1 step given by `DEFINE_GEOMETRY_ATTRIBUTES`, once for

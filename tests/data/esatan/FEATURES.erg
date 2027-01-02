@@ -1193,6 +1193,47 @@ GEOMETRY PLANAR;
 PLANAR = PLANE_LOW + PLANE_HIGH + PLANE_SIDE + PLANE_FLAT;
 
 /* ------------------------------------------------------------------ */
+/* A cut that keeps what one cutter encloses and takes away what       */
+/* another does (KEPT, 65 000).                                        */
+/* ------------------------------------------------------------------ */
+
+GEOMETRY KEPT_PLATE;
+KEPT_PLATE = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.20000000,
+    ymin = 11.00000000,
+    ymax = 11.20000000,
+    nodes1 = 2,
+    nodes2 = 2,
+    nbase1 = 65000,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY KEPT_DISC;
+KEPT_DISC = SHELL_SCS_CYLINDER(
+    radius = 0.08000000,
+    hmin = -0.10000000,
+    hmax = 0.10000000,
+    sense = 1,
+    opt1 = Black,
+    opt2 = Black);
+KEPT_DISC = TRANSLATE(object_name = KEPT_DISC, x_dist = 0.10000000, y_dist = 11.10000000);
+
+GEOMETRY KEPT_HOLE;
+KEPT_HOLE = SHELL_SCS_CYLINDER(
+    radius = 0.03000000,
+    hmin = -0.10000000,
+    hmax = 0.10000000,
+    sense = -1,
+    opt1 = Black,
+    opt2 = Black);
+KEPT_HOLE = TRANSLATE(object_name = KEPT_HOLE, x_dist = 0.10000000, y_dist = 11.10000000);
+
+GEOMETRY KEPT;
+KEPT = KEPT_PLATE - KEPT_DISC - KEPT_HOLE;
+
+/* ------------------------------------------------------------------ */
 /* Copies, deletions and node numbers set after the fact              */
 /* (EDITS, 64 400 upwards).                                            */
 /* ------------------------------------------------------------------ */
@@ -1333,6 +1374,6 @@ EDITS = COPY_SOURCE + COPY_MOVED + DEL_CUT + DGA_STEPS + FACE_NUMBERS + PROP_PLA
 
 FEATURES = STATIC_ASM + KINEMATIC_ASM + SOLO + MIXED + ATTRS + SPLIT_DELTA + AUTO_NUM +
     MOVED + CLEARED + DROPPED_ATTRS + INSULATED + LATE_CONE + PT_ARRAY + HOLED + FACES +
-    BANK + PLANAR + EDITS;
+    BANK + PLANAR + KEPT + EDITS;
 
 END_MODEL

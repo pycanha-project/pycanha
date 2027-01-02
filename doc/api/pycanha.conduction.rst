@@ -8,9 +8,9 @@ face that carries a node number on a side either active-side selector picks,
 and the in-plane and through-thickness couplings the *conductively* active ones
 imply. See :doc:`/user_guide/conduction` for the split between the two.
 
-Radiative couplings, parameters, formulas and thermal data are left untouched.
-The build refuses to run on a TMM that already holds nodes or conductive
-couplings.
+Radiative couplings, parameters and thermal data are left untouched. A TMM that
+already holds nodes or couplings keeps them, and
+:class:`~pycanha_core.tmm.ExistingDataOptions` decides the conflicts.
 
 .. code-block:: python
 

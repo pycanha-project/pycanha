@@ -16,9 +16,9 @@ active faces imply.
    report = tm.build_tmm_from_gmm()
    print(pc.conduction.summary(report))
 
-The build refuses to run on a TMM that already holds nodes or conductive
-couplings. There is no merge. Radiative couplings, parameters, formulas and
-thermal data are left untouched.
+The TMM does not have to be empty: what it already holds stays, see
+`Building again`_. Radiative couplings, parameters and thermal data are left
+untouched.
 
 What it generates
 -----------------
@@ -42,9 +42,9 @@ questions, answered by the two active-side selectors between them:
 * only a side that ``conductive_active_side`` selects gets couplings. A
   through-thickness coupling needs both sides conducting.
 
-So the ESATAN "Radiative" surface -- radiative on both sides, conductive on
-neither -- comes out as nodes with capacitance and no conductors, and a side
-selected by neither is dropped entirely.
+A surface that is radiative on both sides and conductive on neither therefore
+gives nodes with a capacity and no conductive couplings. A side that neither
+selector picks gives nothing.
 
 Every node is diffusive. To fix the temperature of some of them, turn them into
 boundary nodes after the build:
@@ -136,6 +136,54 @@ the file readers, so code that branches on a code works for both:
    print(pc.conduction.summary(report))
 
 The severities are the ones described in :doc:`/import_export/index`.
+
+Building again
+--------------
+
+The build can be repeated after a change of the geometry, and it can run on a
+TMM that has nodes and couplings of its own, such as the node for space. It
+writes again what an earlier build made, and removes the nodes that the geometry
+no longer gives. Nodes, couplings and values set by hand or read from a file
+stay:
+
+.. code-block:: python
+
+   tm.build_tmm_from_gmm()
+   tm.tmm.conductive_couplings.set_coupling_value(1, 2, 9.0)   # [W/K]
+
+   item.thermal_mesh.side1_thick = 0.004
+   report = tm.build_tmm_from_gmm()        # new capacities; coupling 1-2 stays at 9.0
+
+   report.existing.user_values_kept        # 1
+
+``options.existing`` decides what happens when both want the same thing:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 45 35
+
+   * - Option
+     - Conflict
+     - Values
+   * - ``values``
+     - A value was set by hand or read from a file, and the build makes it too
+     - :attr:`~pycanha_core.tmm.ExistingValues.KEEP` (default), ``REPLACE_ZERO`` or
+       ``REPLACE_ALL``
+   * - ``lost_items``
+     - A coupling or a formula uses a node that the geometry no longer gives
+     - :attr:`~pycanha_core.tmm.LostItems.RAISE` (default) or ``DROP``
+   * - ``shared_nodes``
+     - A node added by hand or read from a file has the number of a face
+     - :attr:`~pycanha_core.tmm.SharedNodes.RAISE` (default) or ``SHARE``
+
+.. code-block:: python
+
+   options = pc.conduction.TmmBuildOptions()
+   options.existing.values = pc.tmm.ExistingValues.REPLACE_ALL
+   report = tm.build_tmm_from_gmm(options)
+
+``RAISE`` gives a ``ValueError`` that lists the conflicts, and nothing is
+written.
 
 Building one item at a time
 ---------------------------

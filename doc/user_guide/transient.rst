@@ -27,7 +27,8 @@ step is short. ``output_attributes`` chooses the node attributes stored at each
 output (the temperatures by default), and ``capacity_delta`` adds a capacity
 [J/K] to every node so that nodes without one can be integrated.
 
-``tolerance`` and ``max_iterations`` bound the iterations of each time step.
+``tolerance`` and ``max_iterations`` bound the iterations of each time step. See
+:ref:`relaxation` for models whose iterations oscillate.
 
 Factorisation
 -------------

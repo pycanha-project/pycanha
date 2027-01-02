@@ -6,6 +6,7 @@ import pytest
 import pycanha as pc
 from pycanha import gmm
 from pycanha.plot.scene import face_items
+from tests.narrow import found
 
 pv = pytest.importorskip("pyvista")
 
@@ -91,7 +92,7 @@ def test_item_coloring_partitions_by_item() -> None:
     face_ids = np.asarray(poly.cell_data["face_id"]).astype(np.intp)
     owners = face_items(model.mesh)[face_ids]
 
-    expected = {model.get_item(name).id for name in ("A", "B", "plate")}
+    expected = {found(model.get_item(name)).id for name in ("A", "B", "plate")}
     assert set(owners.tolist()) == expected
 
 

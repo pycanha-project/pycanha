@@ -6,7 +6,10 @@ import ast
 import shutil
 from pathlib import Path
 
+import pytest
+
 import pycanha as pc
+from pycanha.io import esatan_reader
 from pycanha.io.esatan_reader import ESATANReader
 
 FIXTURE = Path(__file__).resolve().parents[2] / "data" / "esatan" / "DISC" / "DISCTR_TRANSIENT.d"
@@ -57,7 +60,11 @@ def test_explicit_output_path(tmp_path: Path) -> None:
     ast.parse(target.read_text(encoding="utf-8"))
 
 
-def test_no_script_emitted_by_default(tmp_path: Path) -> None:
+def test_no_script_emitted_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def not_asked_for(block: str, _text: str) -> list[str]:
+        pytest.fail(f"{block} was translated")
+
+    monkeypatch.setattr(esatan_reader, "translate_block", not_asked_for)
     work = tmp_path / FIXTURE.name
     shutil.copy(FIXTURE, work)
     tmm = pc.tmm.ThermalMathematicalModel("X")

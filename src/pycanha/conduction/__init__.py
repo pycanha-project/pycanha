@@ -23,9 +23,9 @@ are written with the bulk calls.  :func:`build_network_part` and
 triangulated one and is not set by the build: call :func:`assign_node_areas`
 when it is needed.
 
-Radiative couplings, parameters, formulas and thermal data are left untouched,
-and the build refuses to run on a tmm that already holds nodes or conductive
-couplings -- there is no merge semantics.
+Radiative couplings, parameters and thermal data are left untouched.  A tmm that
+already holds nodes or couplings keeps them: ``TmmBuildOptions.existing`` decides
+what happens when the build makes something that the user or a file also gave.
 
 The builder types are re-exported verbatim (the bindings are a 1:1, policy-free
 exposure of the C++ core).  :func:`diagnostics` and :func:`summary` are added on
@@ -112,8 +112,9 @@ _SEVERITIES: dict[str, Severity] = {
 def diagnostics(report: TmmBuildReport) -> list[Diagnostic]:
     """A build report's diagnostics in the form the file readers produce.
 
-    The code is the :class:`DiagnosticCode` member's own name, so it stays
-    stable and greppable the way the reader codes are, and the geometry the
+    The code is the name :func:`diagnostic_code_name` gives, such as
+    ``CutFacePairs``, so it stays stable and greppable the way the reader codes
+    are, and the geometry the
     builder was working on becomes the diagnostic's ``source``.
     """
     core = import_module("pycanha_core").conduction

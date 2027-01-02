@@ -5,9 +5,10 @@ Responsibilities (deliberately kept separate from block parsing):
   * expand ``$INCLUDE "path"`` directives recursively, with cycle detection
   * sanitise Fortran D-notation (``9.76D-06`` -> ``9.76e-06``) on numeric
     literals only
-  * strip ESATAN ``#`` comments and Fortran column-1 ``C`` lines from blocks
-    that contain ESATAN/Mortran data syntax (LOCALS, CONSTANTS, ARRAYS,
-    NODES, CONDUCTORS).  Operations blocks are kept verbatim.
+  * strip ESATAN ``#`` comments and lines with a ``C`` or ``!`` alone in
+    column 1 from blocks that contain ESATAN/Mortran data syntax (LOCALS,
+    CONSTANTS, ARRAYS, NODES, CONDUCTORS).  Operations blocks are kept
+    verbatim.
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 _INCLUDE_RE = re.compile(r"""\$INCLUDE\s+["']([^"']+)["']""")
+# A capacity or a constant named C given on a line of its own; ``C =====`` is a
+# separator line.
+_C_ASSIGNMENT_RE = re.compile(r"[Cc]\s*=(?!=)")
 
 # Match a Fortran double-precision literal:
 #   - digits with optional decimal point and decimal digits
@@ -91,23 +95,36 @@ def is_fortran_comment_line(line: str) -> bool:
 
 
 def strip_data_comments(text: str) -> str:
-    """Strip ESATAN ``#`` end-of-line comments and Fortran column-1 ``C``.
+    """Strip the comments of a data block (LOCALS, CONSTANTS, ARRAYS, NODES, CONDUCTORS).
 
-    Use this only on data blocks (LOCALS, CONSTANTS, ARRAYS, NODES,
-    CONDUCTORS).  Operations blocks must keep their text verbatim.
+    Only ``#`` starts a comment there. A line with a ``C`` or a ``!`` alone in
+    column 1 cannot be data and is taken as a comment too, but ``C = 1.0`` (the
+    capacity of a node, or a constant) and a line that starts with ``*`` (a
+    product continued from the line before) are data.  Operations blocks must
+    keep their text verbatim.
     """
-    lines: list[str] = []
-    for raw in text.splitlines():
-        if is_fortran_comment_line(raw):
-            continue
-        # ESATAN end-of-line comment; a '#' inside a string is kept.
-        idx = comment_start(raw)
-        line = raw[:idx] if idx != -1 else raw
-        lines.append(line)
-    return "\n".join(lines)
+    return "\n".join(
+        line if "#" not in line else _without_data_comment(line)
+        for line in text.splitlines()
+        if not _is_data_comment_line(line)
+    )
 
 
-def _include_paths(text: str) -> list[str]:
+def _is_data_comment_line(line: str) -> bool:
+    return (
+        line[:1] in ("C", "c", "!")
+        and is_fortran_comment_line(line)
+        and _C_ASSIGNMENT_RE.match(line) is None
+    )
+
+
+def _without_data_comment(line: str) -> str:
+    # A '#' inside a string is kept.
+    idx = comment_start(line)
+    return line if idx == -1 else line[:idx]
+
+
+def include_paths(text: str) -> list[str]:
     """The files the ``$INCLUDE`` lines of *text* name, commented-out ones left out."""
     found: list[str] = []
     for line in text.splitlines():
@@ -150,7 +167,7 @@ def expand_includes(
     resolver = _resolver
     if resolver is None:
         resolver = IncludeResolver(path, relocate=relocate_includes, on_relocated=_log_relocation)
-        resolver.set_root_includes(_include_paths(text))
+        resolver.set_root_includes(include_paths(text))
     new_stack = (*_stack, path)
 
     def _inliner(number: int) -> Callable[[re.Match[str]], str]:

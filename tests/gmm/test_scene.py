@@ -1,10 +1,13 @@
-"""Scene-tree composition sugar (+ / -) and model registration/round-trip."""
+"""Scene-tree composition sugar (+ / - / &) and model registration/round-trip."""
+
+import operator
 
 import numpy as np
 import pytest
 
 import pycanha as pc
 from pycanha import gmm
+from pycanha.gmm.mesh import ops as mesh_ops
 
 
 def _rect_item(name: str) -> gmm.GeometryItem:
@@ -42,6 +45,48 @@ def test_chained_subtraction_appends_cutters() -> None:
     cut = _rect_item("panel") - _cutter("hole1") - _cutter("hole2")
     assert isinstance(cut, gmm.GeometryGroupCutted)
     assert [c.name for c in cut.cutters] == ["hole1", "hole2"]
+
+
+def _hole(name: str, radius: float) -> gmm.GeometryItem:
+    """A cylinder through the middle of the plate of ``_rect_item``."""
+    solid = gmm.Cylinder(
+        (0.5, 0.5, -1), (0.5, 0.5, 1), (0.5 + radius, 0.5, -1), radius, 0.0, 2 * np.pi
+    )
+    return gmm.GeometryItem(name, solid, gmm.ThermalMesh())
+
+
+def _area(geometry: gmm.Geometry) -> float:
+    return float(mesh_ops.compute_areas(geometry.mesh).sum())
+
+
+def _polygon(radius: float) -> float:
+    """Area of the 64-sided section of a cylinder used as a cutter."""
+    return 32 * radius**2 * np.sin(2 * np.pi / 64)
+
+
+def test_ampersand_keeps_what_the_cutter_encloses() -> None:
+    kept = _rect_item("panel") & _hole("rim", 0.3)
+    assert isinstance(kept, gmm.GeometryGroupCutted)
+    assert kept.cut_senses == [gmm.CutSense.KEEP_INSIDE]
+    assert _area(kept) == pytest.approx(_polygon(0.3))
+
+    removed = _rect_item("panel") - _hole("rim", 0.3)
+    assert removed.cut_senses == [gmm.CutSense.KEEP_OUTSIDE]
+    assert _area(kept) + _area(removed) == pytest.approx(1.0)
+
+
+def test_both_cut_operators_chain_on_one_cut_group() -> None:
+    ring = _rect_item("panel") - _hole("hole", 0.1) & _hole("rim", 0.3)
+    assert isinstance(ring, gmm.GeometryGroupCutted)
+    assert [cutter.name for cutter in ring.cutters] == ["hole", "rim"]
+    assert ring.cut_senses == [gmm.CutSense.KEEP_OUTSIDE, gmm.CutSense.KEEP_INSIDE]
+    assert _area(ring) == pytest.approx(_polygon(0.3) - _polygon(0.1))
+
+
+def test_a_group_is_no_cutter() -> None:
+    group = _hole("a", 0.1) + _hole("b", 0.2)
+    with pytest.raises(TypeError, match="&"):
+        operator.and_(_rect_item("panel"), group)
 
 
 def test_non_closed_solid_cutter_raises() -> None:

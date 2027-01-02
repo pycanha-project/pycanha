@@ -34,17 +34,12 @@ Formulas
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
-.. autoclass:: ParameterFormula
-   :members:
-   :special-members: __init__
-   :exclude-members: __dict__, __weakref__, __module__
-
 .. autoclass:: ExpressionFormula
    :members:
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
-.. autoclass:: ValueFormula
+.. autoclass:: CallableFormula
    :members:
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__

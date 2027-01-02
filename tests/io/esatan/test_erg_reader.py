@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha import ThermalModel
 from pycanha.gmm import (
@@ -55,8 +56,8 @@ def test_disc_model_geometry_is_exact() -> None:
     model = GeometryModel("DISCTR")
     model.io.read_esatan_erg(DISC_ERG)
 
-    sphere = model.get_item("BOUND")
-    disc = model.get_item("DISC")
+    sphere = found(model.get_item("BOUND"))
+    disc = found(model.get_item("DISC"))
     # lat_min/lat_max of -90/+90 must become truncations of -/+radius; mapping
     # them to 0/0 looks like "untruncated" and gives a zero-area sphere.
     assert sphere.primitive.surface_area() == pytest.approx(4 * math.pi * 0.11**2)
@@ -66,7 +67,7 @@ def test_disc_model_geometry_is_exact() -> None:
 def test_disc_model_materials() -> None:
     model = GeometryModel("DISCTR")
     model.io.read_esatan_erg(DISC_ERG)
-    mesh = model.get_item("DISC").thermal_mesh
+    mesh = found(model.get_item("DISC")).thermal_mesh
 
     # The source triple is [density, specific heat, conductivity]; the
     # constructor takes density, conductivity, specific heat.
@@ -132,7 +133,7 @@ def test_disc_model_node_merging() -> None:
     """Equal nbase and ndelta on both surfaces give one node through the thickness."""
     model = GeometryModel("DISCTR")
     model.io.read_esatan_erg(DISC_ERG)
-    mesh = model.get_item("DISC").thermal_mesh
+    mesh = found(model.get_item("DISC")).thermal_mesh
     assert mesh.node1_start == mesh.node2_start == 1000
     assert mesh.node_of(0, 0, 1) == mesh.node_of(0, 0, 2)
 
@@ -441,7 +442,7 @@ def test_combination_builds_a_group(tmp_path: Path) -> None:
 
 
 def test_cut_with_sense_minus_one_builds_a_cut_group(tmp_path: Path) -> None:
-    model, diagnostics = build(
+    model, _ = build(
         tmp_path,
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
         "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmax = 1.0, sense = -1);\n"
@@ -451,7 +452,7 @@ def test_cut_with_sense_minus_one_builds_a_cut_group(tmp_path: Path) -> None:
     assert isinstance(cut, GeometryGroupCutted)
     assert [target.name for target in cut.targets] == ["P"]
     assert [cutter.name for cutter in cut.cutters] == ["C"]
-    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+    assert cut.cut_senses == [pcc.gmm.CutSense.KEEP_OUTSIDE]
 
 
 MIXED_COMPOSITION = """
@@ -563,17 +564,6 @@ def test_a_chained_cut_nests_and_meshes(tmp_path: Path) -> None:
     area = float(mesh_ops.compute_areas(outer.mesh).sum())
     assert area == pytest.approx(4.0 * 4.0 - 2 * math.pi * 0.5**2, rel=1e-3)
     assert "ERG_CUT_TARGET_NOT_ITEM" not in diagnostics.codes()
-
-
-def test_default_cutter_sense_is_reported_and_skipped(tmp_path: Path) -> None:
-    """sense = +1 keeps what the cutter encloses, which has no equivalent here."""
-    _, diagnostics = build(
-        tmp_path,
-        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
-        "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmax = 1.0);\n"
-        "GEOMETRY X;\nX = P - C;",
-    )
-    assert "ERG_CUTTER_SENSE" in diagnostics.codes()
 
 
 def test_a_skipped_primitive_does_not_take_its_siblings_with_it(tmp_path: Path) -> None:
@@ -1509,7 +1499,7 @@ _WALL = (
 
 
 def _cut_area(model: GeometryModel, name: str = "X") -> float:
-    return float(mesh_ops.compute_areas(model.get_cut_group(name).mesh).sum())
+    return float(mesh_ops.compute_areas(found(model.get_cut_group(name)).mesh).sum())
 
 
 @pytest.mark.parametrize(
@@ -1523,7 +1513,7 @@ def test_a_flat_cutter_cuts_away_one_side_of_its_plane(
         tmp_path, _PLATE_1M + _WALL.format(sense=sense) + "GEOMETRY X;\nX = P - K;"
     )
     assert _cut_area(model) == pytest.approx(left)
-    assert not {"ERG_CUTTER_SENSE", "ERG_CUTTER_NOT_SOLID"} & diagnostics.codes()
+    assert "ERG_CUTTER_NOT_SOLID" not in diagnostics.codes()
 
 
 def test_a_flat_cutter_is_moved_with_its_plane(tmp_path: Path) -> None:
@@ -1774,7 +1764,7 @@ _SOURCE = (
 
 
 def _translation(model: GeometryModel, name: str) -> list[float]:
-    return [float(x) for x in np.asarray(model.get_item(name).transform.translation)]
+    return [float(x) for x in np.asarray(found(model.get_item(name)).transform.translation)]
 
 
 @pytest.mark.parametrize(
@@ -1884,7 +1874,7 @@ def _read_bulk(tmp_path: Path, body: str, temperature_units: ErgTemperatureUnits
     path.write_text(f"BEGIN_MODEL M\n{body}\nEND_MODEL\n", encoding="utf-8")
     model = GeometryModel("M")
     diagnostics = model.io.read_esatan_erg(path, temperature_units=temperature_units)
-    return model.get_item("P").thermal_mesh.side1_material, diagnostics
+    return found(model.get_item("P")).thermal_mesh.side1_material, diagnostics
 
 
 def _of(diagnostics: DiagnosticCollector, code: str) -> list[Diagnostic]:
@@ -2046,7 +2036,7 @@ def _grid(name: str, n1: int, n2: int, extra: str = "") -> str:
 
 
 def _numbers(model: GeometryModel, name: str, side: int = 1) -> list[int]:
-    mesh = model.get_item(name).thermal_mesh
+    mesh = found(model.get_item(name)).thermal_mesh
     n1, n2 = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
     return [mesh.node_of(i, j, side) for j in range(n2) for i in range(n1)]
 
@@ -2066,15 +2056,6 @@ def test_per_direction_steps_that_one_step_reproduces_are_kept(tmp_path: Path) -
     assert _numbers(model, "C") == [300, 304, 308]
     assert _numbers(model, "D") == [400, 401, 402, 403]
     assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
-
-
-def test_per_direction_steps_no_single_step_gives_are_reported(tmp_path: Path) -> None:
-    model, diagnostics = build(
-        tmp_path, _grid("A", 2, 3, ", nbase1 = 1000, ndelta1_1 = 1, ndelta1_2 = 10")
-    )
-    (note,) = [d for d in diagnostics.items if d.code == "ERG_PER_DIRECTION_NDELTA"]
-    assert "2 x 3" in note.message
-    assert _numbers(model, "A")[:2] == [1000, 1001]
 
 
 def _faces(name: str, face: int, base: int) -> str:

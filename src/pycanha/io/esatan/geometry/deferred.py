@@ -35,7 +35,6 @@ __all__ = [
     "DeferredStatement",
     "FaceAttributes",
     "GeometryReferenceGroup",
-    "KeepInsideCut",
     "NonGeometricNode",
     "PropertyTable",
     "SideLabel",
@@ -149,13 +148,6 @@ class SideLabel(DeferredStatement):
 
 
 @dataclass(frozen=True, kw_only=True)
-class KeepInsideCut(DeferredStatement):
-    """A cut whose cutter keeps what it encloses (``sense = 1``); ``name`` is the cut."""
-
-    cutter: str
-
-
-@dataclass(frozen=True, kw_only=True)
 class NonGeometricNode(DeferredStatement):
     """``NON_GEOMETRIC_THERMAL_NODE``: a thermal node with no surface."""
 
@@ -246,12 +238,6 @@ _KINDS = (
         is_attribute=True,
     ),
     _Kind(
-        "keep_inside_cuts",
-        "cut that keeps the inside",
-        "cuts that keep the inside",
-        "those cutters do not cut",
-    ),
-    _Kind(
         "non_geometric_nodes",
         "non-geometric node",
         "non-geometric nodes",
@@ -274,7 +260,6 @@ class Deferred:
     through_thickness: list[ThroughThickness] = field(default_factory=list)
     property_tables: list[PropertyTable] = field(default_factory=list)
     side_labels: list[SideLabel] = field(default_factory=list)
-    keep_inside_cuts: list[KeepInsideCut] = field(default_factory=list)
     non_geometric_nodes: list[NonGeometricNode] = field(default_factory=list)
     solid_primitives: list[SolidPrimitive] = field(default_factory=list)
 

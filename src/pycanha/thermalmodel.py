@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import pycanha_core as pcc
 
 from pycanha.gmm import GeometryModel
 from pycanha.tmm.thermalmathematicalmodel import ThermalMathematicalModel
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
+
+    from pycanha.parameters.formulas import Formulas
+    from pycanha.parameters.parameters import Parameters
 
 
 class ThermalModel(pcc.tmm.ThermalModel):
@@ -48,6 +55,14 @@ class ThermalModel(pcc.tmm.ThermalModel):
     def gmm(self) -> GeometryModel:
         return self._gmm
 
+    @property
+    def parameters(self) -> Parameters:
+        return self._tmm.parameters
+
+    @property
+    def formulas(self) -> Formulas:
+        return self._tmm.formulas
+
     def explore(self) -> Any:
         """Open the interactive viewer on this model and block until it closes.
 
@@ -62,15 +77,18 @@ class ThermalModel(pcc.tmm.ThermalModel):
 
     def read_tmd(
         self,
-        filepath: str,
+        filepath: str | Path,
         verbose: bool = False,
-        **kwargs: object,
+        *,
+        engine: str = "python",
+        flatten: Mapping[str, int] | None = None,
     ) -> None:
-        self.tmm.read_tmd(filepath, verbose=verbose, **kwargs)
+        """Read the network of a ``.TMD`` file: see :meth:`pycanha.io.ESATANReader.read_tmd`."""
+        self.tmm.read_tmd(filepath, verbose, engine=engine, flatten=flatten)
 
     def load_tmd(
         self,
-        filepath: str,
+        filepath: str | Path,
         *,
         engine: str = "python",
         verbose: bool = False,
@@ -81,7 +99,7 @@ class ThermalModel(pcc.tmm.ThermalModel):
     @classmethod
     def from_esatan_tmd(
         cls,
-        filepath: str,
+        filepath: str | Path,
         name: str = "",
         *,
         engine: str = "python",

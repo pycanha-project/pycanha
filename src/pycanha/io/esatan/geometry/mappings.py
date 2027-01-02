@@ -24,6 +24,7 @@ import math
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
+import pycanha_core as pcc
 
 # Imported from the defining modules rather than from `pycanha.gmm`: the model
 # reaches this package through its own `io` accessor, so going through the
@@ -864,6 +865,32 @@ def prism_faces(corners: PrismCorners) -> list[SolidFace]:
     return walls
 
 
+type FlatFourSided = pcc.gmm.Rectangle | pcc.gmm.Quadrilateral
+
+
+def shell_rows(primitive: object, cuts: Sequence[float]) -> list[FlatFourSided]:
+    """A flat four-sided shell as its rows between *cuts*, or nothing for another shape.
+
+    *cuts* are the mesh positions along direction 2, so every row runs along
+    direction 1 and keeps the shell's own sides and corner order.
+    """
+    if isinstance(primitive, pcc.gmm.Rectangle):
+        start, end, far_start = primitive.p1, primitive.p2, primitive.p3
+        far_end = end + far_start - start
+    elif isinstance(primitive, pcc.gmm.Quadrilateral):
+        start, end, far_end, far_start = primitive.p1, primitive.p2, primitive.p3, primitive.p4
+    else:
+        return []
+    left = [start + cut * (far_start - start) for cut in cuts]
+    right = [end + cut * (far_end - end) for cut in cuts]
+    count = len(cuts) - 1
+    if isinstance(primitive, pcc.gmm.Rectangle):
+        return [pcc.gmm.Rectangle(left[k], right[k], left[k + 1]) for k in range(count)]
+    return [
+        pcc.gmm.Quadrilateral(left[k], right[k], right[k + 1], left[k + 1]) for k in range(count)
+    ]
+
+
 def prism_solid(corners: PrismCorners) -> Primitive:
     """Build the closed-solid reading of a prism, for use as a cutting tool.
 
@@ -876,7 +903,12 @@ def prism_solid(corners: PrismCorners) -> Primitive:
     Unlike a box this needs no placement of its own: ``TriangularPrism`` takes
     its four corners in whatever frame they were given in.
     """
-    prism = TriangularPrism(corners.point1, corners.point2, corners.point3, corners.point4)
+    point1, point2, point3, point4 = corners
+    if np.dot(np.cross(point2 - point1, point3 - point1), corners.height) < 0.0:
+        # TODO(gmm): the core takes a base listed this way round as a solid
+        # inside out; drop this once it accepts either order.
+        point2, point3 = point3, point2
+    prism = TriangularPrism(point1, point2, point3, point4)
     if not prism.is_valid():
         msg = (
             "a prism needs a non-degenerate base triangle and an extrusion that "

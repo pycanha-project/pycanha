@@ -201,12 +201,12 @@ class _Writer:
         geometry: Geometry,
         inherited: Placement,
         *,
-        cutting: bool = False,
+        sense: pcc.gmm.CutSense = pcc.gmm.CutSense.KEEP_INSIDE,
     ) -> str | None:
         """Write *geometry* and everything under it; return the name it got."""
         transform = inherited.compose(geometry.transform)
         if isinstance(geometry, pcc.gmm.GeometryItem):
-            return self._item(geometry, transform, cutting=cutting)
+            return self._item(geometry, transform, sense)
         if isinstance(geometry, pcc.gmm.GeometryGroupCutted):
             return self._cut(geometry, transform)
         if isinstance(geometry, pcc.gmm.GeometryGroup):
@@ -236,7 +236,10 @@ class _Writer:
 
     def _cut(self, cut: pcc.gmm.GeometryGroupCutted, transform: Placement) -> str | None:
         targets = [self._geometry(target, transform) for target in cut.targets]
-        cutters = [self._geometry(cutter, transform, cutting=True) for cutter in cut.cutters]
+        cutters = [
+            self._geometry(cutter, transform, sense=sense)
+            for cutter, sense in zip(cut.cutters, cut.cut_senses, strict=True)
+        ]
         kept_targets = [target for target in targets if target]
         kept_cutters = [cutter for cutter in cutters if cutter]
         if not kept_targets:
@@ -253,17 +256,17 @@ class _Writer:
     # -- primitives --------------------------------------------------------
 
     def _item(
-        self, item: pcc.gmm.GeometryItem, transform: Placement, *, cutting: bool = False
+        self, item: pcc.gmm.GeometryItem, transform: Placement, sense: pcc.gmm.CutSense
     ) -> str | None:
         arguments = _primitive_arguments(item.primitive, transform, self.diagnostics)
         if arguments is None:
             return None
         function, points = arguments
         name = self._name_of(item)
-        # The format's default is `sense = 1`, which keeps what the cutter
-        # encloses.  This model only ever means the other one, so a cutter
-        # written without it would read back as the cut this reader refuses.
-        rest: Arguments = [("sense", "-1" if cutting else "1")]
+        # `sense = 1`, the format's default, keeps what a cutter encloses.  It
+        # has no effect on a shell that does not cut.
+        removes = sense == pcc.gmm.CutSense.KEEP_OUTSIDE
+        rest: Arguments = [("sense", "-1" if removes else "1")]
         rest.extend(self._attributes(item))
         # Points lead, in the order the shape defines them; everything else goes
         # into the order the format writes it, so a file can be compared against
@@ -297,10 +300,15 @@ class _Writer:
                 interior = ", ".join(format_real(value) for value in positions[1:-1])
                 out.append((f"meshPositions{direction}", f"{{{interior}}}"))
 
+        # A shell with both sides off blocks rays in a model, and one written
+        # "Inactive" twice does not exist: "Conductive" is the one that blocks.
+        switched_off = not any(
+            mesh.is_radiative_active(side) or mesh.is_conductive_active(side) for side in _SIDES
+        )
         for side in _SIDES:
             activity = activity_name(
                 radiative=mesh.is_radiative_active(side),
-                conductive=mesh.is_conductive_active(side),
+                conductive=mesh.is_conductive_active(side) or switched_off,
             )
             out.append((f"side{side}", f'"{activity}"'))
             start = getattr(mesh, f"node{side}_start")
@@ -532,8 +540,8 @@ def _prism(
 
     A ``TriangularPrism`` only ever exists as a cutting tool -- as geometry a
     prism is three wall rectangles and no end caps, and those are separate items
-    by the time anything reaches here -- so this is always written with
-    ``sense = -1`` and read back as the closed solid it was.
+    by the time anything reaches here -- so it reads back as the closed solid
+    it was.
 
     The three base corners go out in the primitive's own order, which already
     holds the format's requirement that the edge to the fourth point leave the

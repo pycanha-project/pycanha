@@ -34,4 +34,9 @@ threshold is the one thing everybody does::
 Utilities
 ---------
 
+* :func:`~pycanha_core.set_threads`, :func:`~pycanha_core.set_solver_threads`,
+  :func:`~pycanha_core.set_application_threads` and the counts they set,
+  :func:`~pycanha_core.solver_threads` and
+  :func:`~pycanha_core.application_threads`
+* :func:`~pycanha_core.physical_cores`
 * :func:`~pycanha_core.print_package_info`

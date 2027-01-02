@@ -13,6 +13,7 @@ documented on the :doc:`pycanha_core.parameters` page:
 * :class:`~pycanha_core.parameters.Entity`
 * :class:`~pycanha_core.parameters.EntityType`
 * :class:`~pycanha_core.parameters.Formula`
+* :class:`~pycanha_core.parameters.CallableFormula`
 
 Parameters
 ----------
@@ -39,22 +40,14 @@ Entities
 Formulas
 --------
 
-.. autoclass:: ParameterFormula
-   :members:
-   :show-inheritance:
-   :inherited-members: pycanha_core.parameters.ParameterFormula
-   :exclude-members: __dict__, __weakref__, __module__
-
 .. autoclass:: ExpressionFormula
    :members:
    :show-inheritance:
    :inherited-members: pycanha_core.parameters.ExpressionFormula
    :exclude-members: __dict__, __weakref__, __module__
 
-.. autoclass:: ValueFormula
+.. autoclass:: GeneralFormula
    :members:
-   :show-inheritance:
-   :inherited-members: pycanha_core.parameters.ValueFormula
    :exclude-members: __dict__, __weakref__, __module__
 
 Formulas collection

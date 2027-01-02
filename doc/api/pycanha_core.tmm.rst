@@ -71,6 +71,37 @@ take numpy arrays and return a :class:`BulkReport`.
    :members:
    :undoc-members:
 
+Data that a model already holds
+-------------------------------
+
+What a build from the geometry or a radiative computation does with what the user
+or a file gave. See :doc:`/user_guide/conduction` and
+:doc:`/user_guide/radiation`.
+
+.. autoclass:: ExistingDataOptions
+   :members:
+
+.. autoclass:: ExistingCouplingOptions
+   :members:
+
+.. autoclass:: ExistingValues
+   :members:
+   :undoc-members:
+
+.. autoclass:: LostItems
+   :members:
+   :undoc-members:
+
+.. autoclass:: SharedNodes
+   :members:
+   :undoc-members:
+
+.. autoclass:: ExistingDataReport
+   :members:
+
+.. autoclass:: ExistingCouplingReport
+   :members:
+
 Network and model
 -----------------
 

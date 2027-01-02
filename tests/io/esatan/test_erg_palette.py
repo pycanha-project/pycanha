@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pycanha_core as pcc
 import pytest
+from tests.narrow import found
 
 from pycanha.gmm import GeometryModel
 from pycanha.gmm.materials import Color
@@ -131,7 +132,7 @@ def test_reading_resolves_the_name_to_the_formats_own_value(tmp_path: Path) -> N
         "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
         'colour1 = "ORANGE", colour2 = "LAVENDER", opt1 = Paint, opt2 = Paint);\nM = R;\n'
     )
-    mesh = build(tmp_path, body).get_item("R").thermal_mesh
+    mesh = found(build(tmp_path, body).get_item("R")).thermal_mesh
     assert list(mesh.side1_color.rgb) == [255, 128, 0]
     assert list(mesh.side2_color.rgb) == [64, 64, 191]
 
@@ -146,7 +147,9 @@ def test_an_unknown_colour_name_is_reported_and_defaulted(tmp_path: Path) -> Non
     model = GeometryModel("M")
     diagnostics = model.io.read_esatan_erg(source, on_diagnostic=lambda _note: None)
     assert "ERG_UNKNOWN_COLOUR" in diagnostics.codes()
-    assert list(model.get_item("R").thermal_mesh.side1_color.rgb) == list(entry(DEFAULT_COLOUR).rgb)
+    assert list(found(model.get_item("R")).thermal_mesh.side1_color.rgb) == list(
+        entry(DEFAULT_COLOUR).rgb
+    )
 
 
 def test_a_colour_survives_being_written_and_read_again(tmp_path: Path) -> None:
@@ -164,8 +167,8 @@ def test_a_colour_survives_being_written_and_read_again(tmp_path: Path) -> None:
 
     second = GeometryModel("BACK")
     second.io.read_esatan_erg(out, on_diagnostic=lambda _note: None)
-    before = first.get_item("R").thermal_mesh
-    after = second.get_item("R").thermal_mesh
+    before = found(first.get_item("R")).thermal_mesh
+    after = found(second.get_item("R")).thermal_mesh
     assert list(after.side1_color.rgb) == list(before.side1_color.rgb)
     assert list(after.side2_color.rgb) == list(before.side2_color.rgb)
 
@@ -177,7 +180,7 @@ def test_a_colour_the_model_invented_is_written_as_the_nearest_name(tmp_path: Pa
         "opt1 = Paint, opt2 = Paint);\nM = R;\n"
     )
     model = build(tmp_path, body)
-    model.get_item("R").thermal_mesh.side1_color = Color(250, 5, 5)
+    found(model.get_item("R")).thermal_mesh.side1_color = Color(250, 5, 5)
 
     out = tmp_path / "written.erg"
     model.io.write_esatan_erg(out, name="M", on_diagnostic=lambda _note: None)
@@ -241,6 +244,6 @@ def test_a_side_with_no_colour_takes_the_formats_default(tmp_path: Path) -> None
         'GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, colour1 = "YELLOW", '
         "opt1 = Paint, opt2 = Paint);\nM = R;\n",
     )
-    mesh = model.get_item("R").thermal_mesh
+    mesh = found(model.get_item("R")).thermal_mesh
     assert tuple(mesh.side1_color.rgb) == tuple(entry("YELLOW").rgb)
     assert tuple(mesh.side2_color.rgb) == tuple(entry(DEFAULT_COLOUR).rgb)

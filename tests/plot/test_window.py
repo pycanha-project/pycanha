@@ -21,6 +21,7 @@ from pycanha.plot.picking import geometry_map
 from pycanha.plot.properties import MISSING
 from pycanha.plot.state import DEFAULT_COLOR_BY, PickerMode, Selection
 from pycanha.plot.window import MESH_ACTOR, ViewerWindow, brighten
+from tests.narrow import found
 
 from .offscreen import OffscreenView, skip_without_a_renderer
 
@@ -151,7 +152,7 @@ def test_hiding_narrows_the_coloring_to_what_is_drawn(
     window.state.color_by = "node_number"
     assert window.coloring().values.shape[0] == 16
 
-    window.state.hide([model.get_item("a").id])
+    window.state.hide([found(model.get_item("a")).id])
     assert window.coloring().values.shape[0] == 8
 
 
@@ -167,7 +168,7 @@ def test_an_all_missing_numeric_property_has_no_limits(window: ViewerWindow) -> 
 def test_the_highlight_follows_the_picker_granularity(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    item = model.get_item("a").id
+    item = found(model.get_item("a")).id
     window.state.selection = Selection(item_id=item, face_id=0, node_number=100, cell=0)
 
     window.state.picker_mode = PickerMode.TRIANGLE
@@ -183,14 +184,14 @@ def test_the_highlight_follows_the_picker_granularity(
 def test_selecting_a_group_highlights_its_whole_subtree(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_group("wing").id)
+    window.state.selection = Selection(item_id=found(model.get_group("wing")).id)
     assert window.highlight().size == window.scene.n_cells
 
 
 def test_the_highlight_never_shows_hidden_geometry(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    item = model.get_item("a").id
+    item = found(model.get_item("a")).id
     window.state.picker_mode = PickerMode.ITEM
     window.state.selection = Selection(item_id=item)
     assert window.highlight().size == 8
@@ -247,7 +248,7 @@ def test_the_outline_of_a_two_sided_item_is_its_own_boundary(window: ViewerWindo
 def test_show_all_from_the_toolbar_resets_visibility(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.hide([model.get_item("a").id])
+    window.state.hide([found(model.get_item("a")).id])
     window.toolbar.show_all_action.trigger()
     assert window.state.hidden == frozenset()
     assert window.scene.visible_cells.size == window.scene.n_cells
@@ -271,7 +272,7 @@ def test_the_context_menu_over_nothing_only_resets(window: ViewerWindow) -> None
 def test_the_context_menu_names_the_owning_geometry(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    item = model.get_item("a").id
+    item = found(model.get_item("a")).id
     window.state.selection = Selection(item_id=item, face_id=0, node_number=100, cell=0)
     assert [label for label, _ in window.context_actions()] == [
         "Hide a",
@@ -286,26 +287,26 @@ def test_hiding_from_the_context_menu_acts_on_the_item(
     # Whatever the picker granularity, Hide acts on the whole owning item: a
     # triangle has no tree row of its own to remember a hidden state in.
     window.state.picker_mode = PickerMode.TRIANGLE
-    window.state.selection = Selection(item_id=model.get_item("b").id, face_id=4, cell=2)
+    window.state.selection = Selection(item_id=found(model.get_item("b")).id, face_id=4, cell=2)
     actions = dict(window.context_actions())
     actions["Hide b"]()
 
-    assert window.state.hidden == frozenset({model.get_item("b").id})
+    assert window.state.hidden == frozenset({found(model.get_item("b")).id})
     assert window.scene.visible_cells.size == 8
 
 
 def test_show_only_from_the_context_menu_hides_the_rest(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_item("a").id)
+    window.state.selection = Selection(item_id=found(model.get_item("a")).id)
     dict(window.context_actions())["Show only a"]()
-    assert window.state.hidden == frozenset({model.get_item("b").id})
+    assert window.state.hidden == frozenset({found(model.get_item("b")).id})
 
 
 def test_selecting_a_group_offers_the_whole_subtree(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_group("wing").id)
+    window.state.selection = Selection(item_id=found(model.get_group("wing")).id)
     dict(window.context_actions())["Hide wing"]()
     assert window.state.hidden == frozenset(window.scene.item_ids)
 
@@ -324,7 +325,7 @@ def test_item_granularity_reports_the_item_alone(
     # selected, so none of its detail is reported.
     window.state.picker_mode = PickerMode.ITEM
     window.state.selection = Selection(
-        item_id=model.get_item("a").id, face_id=0, node_number=100, cell=0
+        item_id=found(model.get_item("a")).id, face_id=0, node_number=100, cell=0
     )
     rows = dict(window.info_panel.rows())
 
@@ -338,14 +339,14 @@ def test_item_granularity_reports_the_item_alone(
 def test_the_color_is_one_of_the_reported_properties(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_item("a").id, face_id=0, cell=0)
+    window.state.selection = Selection(item_id=found(model.get_item("a")).id, face_id=0, cell=0)
     assert dict(window.info_panel.rows())["Color"] == "255, 0, 0"
 
 
 def test_a_tree_selection_describes_the_geometry_alone(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_group("wing").id)
+    window.state.selection = Selection(item_id=found(model.get_group("wing")).id)
     rows = dict(window.info_panel.rows())
     assert rows["Geometry"] == "wing"
     assert rows["Kind"] == "GeometryGroup"
@@ -354,7 +355,7 @@ def test_a_tree_selection_describes_the_geometry_alone(
 
 def test_a_pick_describes_the_face_too(window: ViewerWindow, model: gmm.GeometryModel) -> None:
     window.state.selection = Selection(
-        item_id=model.get_item("a").id, face_id=0, node_number=100, cell=0
+        item_id=found(model.get_item("a")).id, face_id=0, node_number=100, cell=0
     )
     rows = dict(window.info_panel.rows())
 
@@ -372,7 +373,9 @@ def test_a_pick_describes_the_face_too(window: ViewerWindow, model: gmm.Geometry
 def test_the_odd_face_of_a_face_reports_side_two(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_item("a").id, face_id=1, node_number=200)
+    window.state.selection = Selection(
+        item_id=found(model.get_item("a")).id, face_id=1, node_number=200
+    )
     rows = dict(window.info_panel.rows())
     assert rows["Side"] == "2"
     # Only side 1 of 'a' is painted.
@@ -387,7 +390,7 @@ def test_no_selection_is_an_empty_table(window: ViewerWindow) -> None:
 def test_the_table_repaints_when_the_selection_changes(
     window: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
-    window.state.selection = Selection(item_id=model.get_item("b").id)
+    window.state.selection = Selection(item_id=found(model.get_item("b")).id)
     assert window.info_panel.table.rowCount() == len(window.info_panel.rows())
     cell = window.info_panel.table.item(0, 1)
     assert cell is not None
@@ -417,12 +420,12 @@ def test_the_geometry_is_drawn_flat_until_lighting_is_asked_for(window: ViewerWi
 
 # ── reset ─────────────────────────────────────────────────────────────────
 def test_reset_puts_every_knob_back(window: ViewerWindow, model: gmm.GeometryModel) -> None:
-    window.state.hide([model.get_item("a").id])
+    window.state.hide([found(model.get_item("a")).id])
     window.state.color_by = "node_number"
     window.state.set_node_range(100, 100)
     window.state.picker_mode = PickerMode.TRIANGLE
     window.state.lighting = True
-    window.state.selection = Selection(item_id=model.get_item("b").id)
+    window.state.selection = Selection(item_id=found(model.get_item("b")).id)
 
     window.toolbar.reset_action.trigger()
 
@@ -475,7 +478,7 @@ def test_isolating_a_category_hidden_in_the_tree_leaves_an_empty_view(
     drawn: ViewerWindow, model: gmm.GeometryModel
 ) -> None:
     drawn.state.color_by = "item"
-    item_id = model.get_item("a").id
+    item_id = found(model.get_item("a")).id
     drawn.state.hide([item_id])
     drawn.legend_panel.isolate(item_id)
     assert drawn.scene.visible_cells.size == 0

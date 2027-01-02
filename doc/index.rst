@@ -25,8 +25,8 @@ package is the Python API on top of it.
       :link: user_guide/index
       :link-type: doc
 
-      Nodes and couplings, geometry, conduction from geometry, steady-state
-      and transient solving, parameters and callbacks.
+      Nodes and couplings, geometry, conduction and radiation from geometry,
+      steady-state and transient solving, parameters and callbacks.
 
    .. grid-item-card:: Import / export
       :link: import_export/index
